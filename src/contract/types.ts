@@ -298,6 +298,35 @@ export interface StorefrontConfig {
   pages: Partial<Record<StorePageKey, string>>;
   /** Server-controlled (future paid white-label). The admin can never set it. When false the storefront MUST render the "Powered by looq" badge. */
   whiteLabel: boolean;
+  /** How shoppers place orders. Several modes may be enabled. looq never handles money for chat/own-payment modes. */
+  orderModes: OrderModes;
+}
+export type FieldRule = "required" | "optional" | "off";
+export interface ChatOrderConfig {
+  whatsapp: { enabled: boolean; /** digits only, with country code, e.g. 919876543210 */ number: string };
+  telegram: { enabled: boolean; /** without @ */ username: string };
+  collect: { name: FieldRule; phone: FieldRule; address: FieldRule; note: FieldRule };
+  /** Message template. Placeholders: {{store_name}} {{order_ref}} {{items}} {{total}} {{customer_name}} {{customer_phone}} {{customer_address}} {{note}} {{order_link}} */
+  template: string;
+  confirmation: string;
+}
+export type OwnPaymentProvider = "none" | "razorpay" | "stripe" | "upi" | "link";
+export interface OwnPaymentConfig {
+  provider: OwnPaymentProvider;
+  /** Publishable key only (Razorpay key id / Stripe pk_...). Secrets are stored server-side, write-only, never returned. */
+  publishableKey: string;
+  /** UPI VPA for upi:// intents, e.g. shop@bank */
+  upiId: string;
+  /** Hosted payment link (Razorpay/Stripe/Payment Link) opened after the order is placed. */
+  paymentLink: string;
+  /** true when a secret key / webhook secret is saved on the platform server (read-only flag). */
+  secretConfigured: boolean;
+}
+export interface OrderModes {
+  /** Platform checkout: cod / card / razorpay (existing flow). Always the mode for Medusa and looq-hosted stores. */
+  hosted: { enabled: boolean };
+  chat: { enabled: boolean } & ChatOrderConfig;
+  ownPayment: { enabled: boolean } & OwnPaymentConfig;
 }
 export type StorePageKey = "terms" | "privacy" | "shipping" | "returns" | "about" | "contact" | "faq";
 export const STORE_PAGE_KEYS: StorePageKey[] = ["terms", "privacy", "shipping", "returns", "about", "contact", "faq"];

@@ -31,6 +31,18 @@ export const DEFAULT_STOREFRONT: StorefrontConfig = {
   faviconUrl: "",
   pages: {},
   whiteLabel: false,
+  orderModes: {
+    hosted: { enabled: true },
+    chat: {
+      enabled: false,
+      whatsapp: { enabled: true, number: "" },
+      telegram: { enabled: false, username: "" },
+      collect: { name: "required", phone: "required", address: "optional", note: "optional" },
+      template: "Hi {{store_name}}, I would like to order (ref {{order_ref}}):\n\n{{items}}\n\nTotal: {{total}}\n\nName: {{customer_name}}\nPhone: {{customer_phone}}\nAddress: {{customer_address}}\nNote: {{note}}\n\nOrder details: {{order_link}}",
+      confirmation: "Your order was sent to {{store_name}}. They will confirm payment and delivery with you.",
+    },
+    ownPayment: { enabled: false, provider: "none", publishableKey: "", upiId: "", paymentLink: "", secretConfigured: false },
+  },
 };
 
 /** Placeholder pages with {{store_name}}-style fields, used when the owner has not written their own. Not legal advice: owners must review. */
