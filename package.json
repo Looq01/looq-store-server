@@ -1,0 +1,18 @@
+{
+  "name": "looq-store-server",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Looq Store platform server: multi-tenant, fetch-standard, runs on Cloudflare Workers or plain Node.",
+  "type": "module",
+  "engines": { "node": ">=22.5" },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node dist/entry/node.js",
+    "dev": "tsc -p tsconfig.json && node --env-file-if-exists=.env dist/entry/node.js",
+    "samples": "tsc -p tsconfig.json && node dist/scripts/generateSamples.js",
+    "smoke": "sh tests/smoke.sh"
+  },
+  "dependencies": { "zod": "3.24.1" },
+  "devDependencies": { "@types/node": "22.5.5", "typescript": "5.9.3" }
+}
