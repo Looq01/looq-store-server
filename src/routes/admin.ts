@@ -1,3 +1,137 @@
-import type { Router } from "../http/router.js";
+/** Admin: ping, stats, orders, stock, sponsored flag, read-only product writes, subscribers, contact messages and the SSE event stream. */
+import { z } from "zod";
+import { ORDER_STATUSES, type OrderStatus } from "../contract/index.js";
+import type { Ctx, Router } from "../http/router.js";
+import { HttpError, conflict, notFound, tooMany } from "../http/errors.js";
+import { json } from "../http/respond.js";
+import { getCatalog, sourceInfo } from "../catalog/service.js";
+import { getOrder, listOrders, orderEvents, orderStats, updateOrderStatus } from "../commerce/orders.js";
+import { adjustStock, lowStock, lowStockThreshold, stockLog } from "../commerce/stock.js";
+import { setSponsored } from "../commerce/ads.js";
+import { MAX_SSE_PER_TENANT, connectionCount, subscribe } from "../commerce/events.js";
+import { clampInt } from "../commerce/util.js";
+import { bodyZ, parseZ } from "../sources/types.js";
 
-export function register(_r: Router): void {}
+const NO_STORE = { "cache-control": "no-store" };
+const ok = (data: unknown, status = 200) => json(data, status, NO_STORE);
+const actorOf = async (c: Ctx) => { const p = await c.requireAdmin(); return p.via === "key" ? "admin-key" : (p.user.email || p.user.id); };
+const StatusSchema = z.enum(ORDER_STATUSES as [OrderStatus, ...OrderStatus[]]);
+
+export function register(r: Router): void {
+  r.get("/api/admin/ping", async (c) => ok({ ok: true, source: await sourceInfo(c.svc, c.tenant) }), { access: "admin" });
+
+  r.get("/api/admin/stats", async (c) => {
+    const days = clampInt(c.query("days"), 1, 3650, 3650);
+    const [s, snap] = await Promise.all([orderStats(c.svc, c.tenant, { sinceDays: days }), getCatalog(c.svc, c.tenant)]);
+    const chart = days > 30 ? await orderStats(c.svc, c.tenant, { sinceDays: 30 }) : s;
+    const low = snap.live ? await lowStock(c.svc, c.tenant, lowStockThreshold(c.tenant)) : [];
+    return ok({ orders: s.orders, revenue: s.revenue, pendingOrders: s.pending, products: snap.products.filter((p) => p.status === "active").length, lowStock: low.length, currency: c.tenant.config.currency, byDay: chart.byDay });
+  }, { access: "admin" });
+
+  /* ------------------------------ orders ------------------------------ */
+  r.get("/api/admin/orders", async (c) => {
+    const q = parseZ(z.object({ status: StatusSchema.optional(), q: z.string().max(80).optional(), page: z.coerce.number().int().min(1).max(100_000).default(1), limit: z.coerce.number().int().min(1).max(100).default(25) }),
+      { status: c.query("status") || undefined, q: c.query("q") || undefined, page: c.query("page"), limit: c.query("limit") });
+    const { items, total } = await listOrders(c.svc, c.tenant, { status: q.status, q: q.q, limit: q.limit, offset: (q.page - 1) * q.limit });
+    return ok({ items, total, page: q.page, limit: q.limit });
+  }, { access: "admin" });
+
+  r.get("/api/admin/orders/:id", async (c) => {
+    const o = await getOrder(c.svc, c.tenant, c.params.id);
+    if (!o) throw notFound("order_not_found", "No such order");
+    return ok(o);
+  }, { access: "admin" });
+
+  r.get("/api/admin/orders/:id/events", async (c) => {
+    const o = await getOrder(c.svc, c.tenant, c.params.id);
+    if (!o) throw notFound("order_not_found", "No such order");
+    return ok({ items: await orderEvents(c.svc, c.tenant, o.id) });
+  }, { access: "admin" });
+
+  r.patch("/api/admin/orders/:id/status", async (c) => {
+    const actor = await actorOf(c);
+    const b = await bodyZ(c, z.object({ status: StatusSchema }), 1024);
+    return ok(await updateOrderStatus(c.svc, c.tenant, c.params.id, b.status, actor));
+  }, { access: "admin", rate: { limit: 120, windowSec: 60, name: "admin-order-status" } });
+
+  /* ------------------------------ stock ------------------------------ */
+  r.patch("/api/admin/products/:id/stock", async (c) => {
+    const actor = await actorOf(c);
+    const b = await bodyZ(c, z.object({ variantId: z.string().trim().min(1).max(200), stock: z.number().int().min(0).max(1_000_000).optional(), delta: z.number().int().min(-1_000_000).max(1_000_000).optional(), reason: z.string().trim().max(120).optional() })
+      .refine((v) => (v.stock === undefined) !== (v.delta === undefined), "Send exactly one of stock or delta"), 2048);
+    return ok(await adjustStock(c.svc, c.tenant, c.params.id, b.variantId, { set: b.stock, delta: b.delta }, b.reason || "admin_adjust", actor));
+  }, { access: "admin", rate: { limit: 120, windowSec: 60, name: "admin-stock" } });
+
+  r.get("/api/admin/stock/low", async (c) => {
+    const t = clampInt(c.query("threshold"), 0, 100_000, lowStockThreshold(c.tenant));
+    return ok({ items: await lowStock(c.svc, c.tenant, t), threshold: t });
+  }, { access: "admin" });
+
+  r.get("/api/admin/stock/adjustments", async (c) => {
+    const limit = clampInt(c.query("limit"), 1, 200, 50), offset = clampInt(c.query("offset"), 0, 1_000_000, 0);
+    return ok(await stockLog(c.svc, c.tenant, { limit, offset, productId: c.query("productId") || undefined }));
+  }, { access: "admin" });
+
+  /* ------------------------------ products ------------------------------ */
+  r.patch("/api/admin/products/:id/sponsored", async (c) => {
+    const b = await bodyZ(c, z.object({ sponsored: z.boolean() }), 512);
+    const snap = await getCatalog(c.svc, c.tenant);
+    const p = snap.live ? snap.index.get(c.params.id) : undefined;
+    if (!p) throw notFound("product_not_found", "No such product");
+    await setSponsored(c.svc, c.tenant.id, p.id, b.sponsored);
+    return ok({ id: p.id, sponsored: b.sponsored });
+  }, { access: "admin", rate: { limit: 120, windowSec: 60, name: "admin-sponsored" } });
+
+  // product rows live in the owner's sheet/file: no source currently supports catalogEdit
+  const readOnly = async (c: Ctx): Promise<Response> => {
+    await c.requireAdmin();
+    const snap = await getCatalog(c.svc, c.tenant);
+    if (snap.capabilities.catalogEdit) throw new HttpError(501, "not_implemented", "Product editing isn't implemented for this source yet");
+    throw conflict("read_only_source", `Products are read from your ${snap.sourceLabel}. Edit your sheet or file instead and the store refreshes automatically.`);
+  };
+  r.post("/api/admin/products", readOnly, { access: "admin" });
+  r.put("/api/admin/products/:id", readOnly, { access: "admin" });
+  r.del("/api/admin/products/:id", readOnly, { access: "admin" });
+
+  /* ------------------------------ subscribers / messages ------------------------------ */
+  r.get("/api/admin/subscribers", async (c) => {
+    const limit = clampInt(c.query("limit"), 1, 1000, 200), offset = clampInt(c.query("offset"), 0, 1_000_000, 0);
+    const rows = await c.svc.db.all<{ email: string; created_at: string }>("SELECT email, created_at FROM newsletter_subscribers WHERE tenant_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?", c.tenant.id, limit, offset);
+    const total = await c.svc.db.first<{ n: number }>("SELECT COUNT(*) AS n FROM newsletter_subscribers WHERE tenant_id = ?", c.tenant.id);
+    return ok({ items: rows.map((x) => ({ email: x.email, createdAt: x.created_at })), emails: rows.map((x) => x.email), total: total?.n ?? rows.length });
+  }, { access: "admin" });
+
+  r.get("/api/admin/contact-messages", async (c) => {
+    const limit = clampInt(c.query("limit"), 1, 200, 50), offset = clampInt(c.query("offset"), 0, 1_000_000, 0);
+    const rows = await c.svc.db.all<any>("SELECT id, name, email, phone, subject, message, order_number, status, created_at FROM contact_messages WHERE tenant_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?", c.tenant.id, limit, offset);
+    const total = await c.svc.db.first<{ n: number }>("SELECT COUNT(*) AS n FROM contact_messages WHERE tenant_id = ?", c.tenant.id);
+    return ok({ items: rows.map((x) => ({ id: x.id, name: x.name, email: x.email, phone: x.phone ?? undefined, subject: x.subject ?? undefined, message: x.message, orderNumber: x.order_number ?? undefined, status: x.status, createdAt: x.created_at })), total: total?.n ?? rows.length });
+  }, { access: "admin" });
+
+  r.patch("/api/admin/contact-messages/:id", async (c) => {
+    const b = await bodyZ(c, z.object({ status: z.enum(["new", "read", "done"]) }), 512);
+    const res = await c.svc.db.run("UPDATE contact_messages SET status = ? WHERE tenant_id = ? AND id = ?", b.status, c.tenant.id, c.params.id);
+    if (res.changes !== 1) throw notFound("message_not_found", "No such message");
+    return ok({ ok: true });
+  }, { access: "admin" });
+
+  /* ------------------------------ SSE ------------------------------ */
+  r.get("/api/events", async (c) => {
+    if (connectionCount(c.tenant.id) >= MAX_SSE_PER_TENANT) throw tooMany(30);
+    const enc = new TextEncoder();
+    let cleanup = () => {};
+    const stream = new ReadableStream<Uint8Array>({
+      start(ctl) {
+        const send = (s: string) => { try { ctl.enqueue(enc.encode(s)); } catch { cleanup(); } };
+        const unsub = subscribe(c.tenant.id, (e) => send(`data: ${JSON.stringify(e)}\n\n`));
+        const timer = setInterval(() => send(`: keepalive ${Date.now()}\n\n`), 25_000);
+        (timer as unknown as { unref?: () => void }).unref?.();
+        cleanup = () => { clearInterval(timer); unsub(); try { ctl.close(); } catch { /* already closed */ } };
+        c.req.signal?.addEventListener("abort", cleanup);
+        send("retry: 5000\n: connected\n\n");
+      },
+      cancel() { cleanup(); },
+    });
+    return new Response(stream, { headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store, no-transform", connection: "keep-alive", "x-accel-buffering": "no" } });
+  }, { access: "admin", rate: { limit: 30, windowSec: 60, name: "sse" } });
+}
