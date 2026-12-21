@@ -8,7 +8,7 @@ import type { Services } from "../services.js";
 import type { Tenant } from "../tenancy/tenants.js";
 import { callLlm, providerOf } from "./provider.js";
 import { PAYMENT_REFUSAL_MESSAGE } from "./policy.js";
-import { claimsPayment, cleanData, cleanReply, parseJsonLoose, untrusted } from "./sanitize.js";
+import { claimsPayment, cleanData, cleanReply, parseJsonLoose, stripExternalLinks, untrusted } from "./sanitize.js";
 import { compact, isActive, runShopperTool, SHOPPER_TOOL_DOC, toCard, type ToolEnv, type UiStep } from "./tools.js";
 import { demoShopperReply, normalizeContext, parseShopperText, sanitizeFilters, searchWithRelax, type DemoEnv, type ShopperCtx, type ShopperReply } from "./demo-shopper.js";
 import { consumeAiBudget } from "./usage.js";
@@ -136,7 +136,7 @@ function finalize(env: DemoEnv, out: z.infer<typeof modelOutput>, col: Collected
     const v = vetAction(env, a);
     if (v && actions.length < 4 && !actions.some((x) => JSON.stringify(x) === JSON.stringify(v))) actions.push(v);
   }
-  let reply = cleanReply(out.reply, 1500);
+  let reply = stripExternalLinks(cleanReply(out.reply, 1500));
   if (claimsPayment(reply)) reply = PAYMENT_REFUSAL_MESSAGE;
   else if (col.refused) reply = `${reply}\n${PAYMENT_REFUSAL_MESSAGE}`.slice(0, 1500);
   const suggestions = (out.suggestions ?? []).map((s) => cleanData(s, 80)).filter(Boolean).slice(0, 4);

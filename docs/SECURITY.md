@@ -38,6 +38,7 @@ Regression tests for everything below: `tests/security.test.mjs` (part of `npm t
 
 **Injection / output**
 - SQL: bound parameters only. Headers: values come from validated data. CSV/Excel: cells starting with `= + - @ TAB CR` are prefixed with `'` (Sheet mirror, order export, CSV downloads), numbers like `+91 98765 43210` are left alone. Markdown/props: `javascript:`/`data:`/`vbscript:` targets are neutralised even when hidden by HTML entities or tabs; HTML is stripped. E-mail and Telegram messages are HTML-escaped.
+- Assistant replies lose external markdown links (`[x](https://…)` becomes `x`), so a poisoned product description cannot make the assistant post a phishing link. Checkout `Idempotency-Key` values starting `chat:` are refused (that prefix is the chat-order ref namespace).
 - The contact-form acknowledgement never contains the sender's text (it used to make us an open mail relay).
 - XLSX reader: 50 MB uncompressed streaming cap (zip bombs), 25 MB download cap, row limits. Request bodies have per-route size caps.
 - E-mail links (verify/reset) are built from configuration (`PUBLIC_API_URL` / `STOREFRONT_URL` / `BASE_DOMAIN`), never from the `Host` header outside development.

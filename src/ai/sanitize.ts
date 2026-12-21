@@ -84,6 +84,14 @@ export function cleanJson(v: unknown, depth = 0, key = ""): unknown {
 
 export const jsonSize = (v: unknown): number => { try { return JSON.stringify(v)?.length ?? 0; } catch { return Infinity; } };
 
+/**
+ * Assistant text may be steered by product data (prompt injection), so it must not carry a phishing link:
+ * `[label](https://elsewhere)` becomes just `label`; in-store paths (`/p/...`) stay.
+ */
+export function stripExternalLinks(s: string): string {
+  return s.replace(/\[([^\]]*)\]\(\s*([^)]*)\)/g, (m, label: string, dest: string) => (/^\/(?![/\\])[^\s\u0000-\u001f]*$/.test(dest.trim()) ? m : label));
+}
+
 /** A claim that money moved or an order was placed must never come from the assistant. */
 const PAID_CLAIM = /\b(i\s*(have|'ve|’ve)?\s*(just\s+)?(paid|placed|completed|charged|purchased)|payment\s+(was\s+|is\s+|has\s+been\s+)?(successful|complete[d]?|done|processed)|order\s+(is\s+|has\s+been\s+|was\s+)?(placed|confirmed))\b/i;
 export const claimsPayment = (s: string) => PAID_CLAIM.test(s);

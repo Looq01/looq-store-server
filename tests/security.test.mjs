@@ -334,4 +334,17 @@ await t("logo/favicon SVG data images: handler/entity/href tricks are rejected",
   ]) assert.equal(isSafeDataImage(b64(bad)), false, bad);
 });
 
+await t("assistant output: external markdown links are reduced to their label, in-store links stay", async () => {
+  const { stripExternalLinks } = await load("ai/sanitize.js");
+  assert.equal(stripExternalLinks("Pay at [secure checkout](https://evil.example/pay) now"), "Pay at secure checkout now");
+  assert.equal(stripExternalLinks("[x](//evil.example) [y](/\\evil.example) [z](javascript:void)"), "x y z");
+  assert.equal(stripExternalLinks("See [this](/p/shirt-1)"), "See [this](/p/shirt-1)");
+});
+
+await t("checkout Idempotency-Key cannot enter the chat-order ref namespace", async () => {
+  const r = await call("POST", "/api/checkout", { headers: { "idempotency-key": "chat:LQ-ABC234" }, body: {} });
+  assert.equal(r.status, 422);
+  assert.equal(r.json?.error?.code, "invalid_idempotency_key");
+});
+
 realLog(`\n${passed} passed`);

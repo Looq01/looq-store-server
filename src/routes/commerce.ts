@@ -101,6 +101,7 @@ export function register(r: Router): void {
 
   /* ------------------------------ checkout ------------------------------ */
   r.post("/api/checkout", async (c) => {
+    if (/^chat:/i.test(c.header("idempotency-key") ?? "")) throw new HttpError(422, "invalid_idempotency_key", "Idempotency-Key must not start with \"chat:\" (reserved)"); // chat-order refs live in the same column
     const body = await bodyZ(c, CheckoutSchema, 8 * 1024);
     await rateLimit(c.svc, "checkout-tenant", c.tenant.id, 600, 3600); // unauthenticated order creation: cap per store as well as per IP
     // The AI assistant can never complete a payment unless this tenant is on our hosted Medusa AND opted in.
