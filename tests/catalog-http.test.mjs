@@ -191,12 +191,12 @@ const canon = await createTenant(svc, "canon", "Canon Store", { source: { kind: 
   if (p) {
     const v = p.variants.find((x) => x.stock != null && x.stock > 2);
     const before = v.stock;
-    await db.run("INSERT INTO stock_adjustments (tenant_id, variant_key, delta, reason, order_id, created_at) VALUES (?,?,?,?,?,?)", canon.id, `${p.handle}:${v.id}`, 2, "test", null, new Date().toISOString());
+    await db.run("INSERT INTO stock_adjustments (tenant_id, variant_key, delta, reason, order_id, created_at) VALUES (?,?,?,?,?,?)", canon.id, `${p.handle}:${v.id}`, -2, "test", null, new Date().toISOString());
     resetCatalog(canon.id);
     const snap2 = await getCatalog(svc, canon, { force: true });
     const p2 = snap2.products.find((x) => x.id === p.id);
     assert.equal(p2.variants.find((x) => x.id === v.id).stock, before - 2);
-    ok("stock overlay subtracts sold units");
+    ok("stock overlay applies signed deltas (sale is negative)");
   }
 
   // template + import
