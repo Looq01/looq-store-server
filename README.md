@@ -103,3 +103,9 @@ The data model and tenant resolution already support many stores per deployment.
 ## Status
 
 Tested in-process with mocked gateways: catalog, sources (Google Sheets API mocked), auth, commerce, AI, Telegram, order modes, security. **Never run against real Google Sheets, Medusa, Razorpay, Stripe, Telegram or an LLM provider, and never deployed to Cloudflare/D1.**
+
+## License
+
+Open source under the [GNU AGPL-3.0](LICENSE). You can read, run, change and self-host it. If you run a modified version as a service for others, you must publish your changes under the same license.
+
+Self-hosting is also how you use your own domain: the hosted service gives every store a looq subdomain (for example `yourstore.looq.app`).
