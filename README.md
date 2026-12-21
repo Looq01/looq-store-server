@@ -1,6 +1,6 @@
 # looq-store-server
 
-The multi-tenant platform server behind looq stores. Store owners never run a server: they connect a Google Sheet, Excel, CSV or Medusa and use the hosted storefront and admin. This repo is **separate** from the frontends ([`looq-store`](../looq-store)).
+The multi-tenant platform server behind looq stores. Store owners never run a server: they connect a Google Sheet, Excel, CSV or Medusa and use the hosted storefront and admin. This repo is **separate** from the frontends ([`looq-store`](https://github.com/Mayank06711/looq-store)).
 
 * Serverless first: plain `fetch` handlers (`Request -> Response`), no Express, no Hono, one runtime dependency (`zod`).
 * Two thin entries: `src/entry/worker.ts` (Cloudflare Workers) and `src/entry/node.ts` (plain Node >= 22.5 on EC2/VM).
