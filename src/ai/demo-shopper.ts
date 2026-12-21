@@ -332,7 +332,12 @@ export function demoShopperReply(env: DemoEnv, userText: string): ShopperReply {
   const top = out.items;
   const what = parsed.categoryName ?? (parsed.filters.q ? cleanData(parsed.filters.q, 40) : "picks");
   const notes: string[] = [];
-  if (out.relaxed.length) notes.push(`Nothing matched every filter (I relaxed: ${out.relaxed.join(", ")}), so here are the closest ${what}.`);
+  if (out.relaxed.length) {
+    // Say what we let go of in plain words: "No exact match for “festive” in that budget, so here are the closest Kurtas."
+    const q = parsed.filters.q ? cleanData(parsed.filters.q, 40) : "";
+    const missed = out.relaxed.map((r) => (r === "keywords" ? (q ? `“${q}”` : "every word") : r === "colour" ? "that colour" : r === "price" ? "that budget" : "all of that"));
+    notes.push(`No exact match for ${missed.join(" in ")}, so here are the closest ${what}.`);
+  }
   const sortNote = parsed.filters.sort === "price-asc" ? "lowest price first" : parsed.filters.sort === "price-desc" ? "premium first" : parsed.filters.sort === "discount" ? "biggest discounts first" : parsed.filters.sort === "popularity" ? "most popular first" : parsed.filters.sort === "newest" ? "newest first" : "";
   const priceNote = parsed.filters.maxPrice != null ? ` under ${formatMoney(parsed.filters.maxPrice, top[0].currency)}` : parsed.filters.minPrice != null ? ` above ${formatMoney(parsed.filters.minPrice, top[0].currency)}` : "";
   const colorNote = parsed.filters.color?.length && !out.relaxed.includes("colour") ? ` in ${parsed.filters.color.join("/")}` : "";
