@@ -11,6 +11,9 @@ import { tenantById } from "../tenancy/tenants.js";
 import { MAX_CART_LINES, MAX_QTY_PER_LINE, loadCart, priceCart, saveCart } from "../commerce/cart.js";
 import { CheckoutSchema, placeOrder, requestFingerprint } from "../commerce/checkout.js";
 import { findByIdempotency, getOrderRow, listOrders, logOrderEvent, lookupOrder, markPaid, markPaymentFailed, orderToken, rowToOrder, toPublicOrder, verifyOrderToken } from "../commerce/orders.js";
+import { ChatOrderSchema, OwnPaymentOrderSchema, placeChatOrder, placeOwnPaymentOrder } from "../commerce/chatOrders.js";
+import { handleTenantPaymentWebhook } from "../commerce/ownPayment.js";
+import { isGateway } from "../commerce/ownPaymentStore.js";
 import { assertAiMayPay, isAiActor, razorpayWebhookSecret, razorpayConfigured, verifyRazorpayPayment, verifyRazorpayWebhook } from "../commerce/payments.js";
 import { clampInt } from "../commerce/util.js";
 import { bodyZ } from "../sources/types.js";
@@ -188,5 +191,30 @@ export function register(r: Router): void {
     await markPaid(c.svc, tenant, row.id, { ref: paymentId, actor: "razorpay", rzpPaymentId: pay?.id ? String(pay.id) : undefined });
     return json({ ok: true });
   }, { noTenant: true, noCsrf: true, rate: { limit: 300, windowSec: 60, name: "rzp-webhook" }, maxBody: 256 * 1024 });
-}
 
+  /* ------------------------------ order modes: chat / UPI / link / owner's own gateway ------------------------------ */
+  // Public, tenant scoped, rate limited. The storefront treats any failure here as non-fatal (the chat message / payment still goes ahead).
+  r.post("/api/orders/chat", async (c) => {
+    const b = await bodyZ(c, ChatOrderSchema, 8 * 1024);
+    const res = await placeChatOrder(c.svc, c.tenant, b);
+    return ok({ ref: b.ref, orderNumber: res.order.number, token: res.token, total: res.order.total, currency: res.order.currency }, res.replay ? 200 : 201, res.replay ? { "idempotent-replay": "true" } : {});
+  }, { rate: { limit: 10, windowSec: 60, name: "chat-order" }, maxBody: 8 * 1024 });
+
+  r.post("/api/orders/own-payment", async (c) => {
+    const b = await bodyZ(c, OwnPaymentOrderSchema, 8 * 1024);
+    const res = await placeOwnPaymentOrder(c.svc, c.tenant, b, { origin: c.header("origin"), requestOrigin: c.url.origin });
+    const o = res.own;
+    const common = { ref: b.ref, orderNumber: res.order.number, token: res.token, total: res.order.total, currency: res.order.currency, provider: o?.provider };
+    const payment = o?.provider === "stripe" ? { url: o.url, sessionId: o.gatewayOrderId } : { keyId: res.keyId, razorpayOrderId: o?.gatewayOrderId, amount: o?.amount };
+    return ok({ ...common, ...payment }, res.replay ? 200 : 201, res.replay ? { "idempotent-replay": "true" } : {});
+  }, { rate: { limit: 10, windowSec: 60, name: "own-payment" }, maxBody: 8 * 1024 });
+
+  // The owner configures this URL in their own Razorpay / Stripe dashboard. Authenticated by the owner's webhook secret, not by a session.
+  r.post("/webhooks/tenant-payments/:tenantId/:provider", async (c) => {
+    const provider = c.params.provider;
+    const tenant = isGateway(provider) ? await tenantById(c.svc, c.params.tenantId) : null;
+    if (!tenant || !isGateway(provider)) throw notFound("not_found", "Not found");
+    const raw = await c.text(256 * 1024);
+    return json(await handleTenantPaymentWebhook(c.svc, tenant, provider, raw, { razorpay: c.header("x-razorpay-signature"), stripe: c.header("stripe-signature") }), 200, NO_STORE);
+  }, { noTenant: true, noCsrf: true, rate: { limit: 300, windowSec: 60, name: "tenant-pay-webhook" }, maxBody: 256 * 1024 });
+}

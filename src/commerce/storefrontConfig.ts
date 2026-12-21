@@ -1,12 +1,13 @@
 /** Storefront branding config: defaults + stored overrides, strict validation on save, pages with placeholders, CSV/JSON import. */
 import { z } from "zod";
-import { DEFAULT_PAGES, DEFAULT_STOREFRONT, STORE_PAGE_KEYS, STORE_PAGE_TITLES, type StorefrontConfig, type StorePageKey } from "../contract/index.js";
+import { DEFAULT_PAGES, DEFAULT_STOREFRONT, STORE_PAGE_KEYS, STORE_PAGE_TITLES, type OrderModes, type StorefrontConfig, type StorePageKey } from "../contract/index.js";
 import type { Services } from "../services.js";
 import type { Tenant } from "../tenancy/tenants.js";
 import { HttpError } from "../http/errors.js";
 import { getDoc, putDoc } from "../storage/docs.js";
 import { appBase } from "../auth/users.js";
 import { parseCsv } from "../catalog/csv.js";
+import { ownSecretsConfigured } from "./ownPaymentStore.js";
 import { contrastOnWhite, darkenForWhiteText, deepMerge, isCssColour, isHttpsUrl, isLinkTarget, isPlain, isSafeDataImage, MIN_ACCENT_CONTRAST, normHex, plain, sanitizeMarkdown } from "./util.js";
 
 export const STOREFRONT_DOC = "storefront:config";
@@ -65,6 +66,75 @@ const SectionSchema = z.object({
 });
 const pageMd = z.string().max(MAX_PAGE_CHARS, `A page can have at most ${MAX_PAGE_CHARS} characters`).transform(sanitizeMarkdown);
 
+/* ------------------------------ order modes (chat / own payment / hosted) ------------------------------ */
+export const ORDER_PLACEHOLDERS = ["store_name", "order_ref", "items", "total", "customer_name", "customer_phone", "customer_address", "note", "order_link"] as const;
+const PLACEHOLDER_LIST = ORDER_PLACEHOLDERS.map((p) => `{{${p}}}`).join(", ");
+/** Keeps \n and \t, drops every other control character. */
+const stripControl = (s: string) => s.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u2028\u2029]/g, "");
+export const MAX_MESSAGE_CHARS = 2000;
+/** Message template: control chars stripped, max 2000 chars, only the documented {{placeholders}}. */
+const messageText = (label: string, min: number) => z.string().max(MAX_MESSAGE_CHARS * 4).transform(stripControl)
+  .pipe(z.string().min(min, `${label} can't be empty`).max(MAX_MESSAGE_CHARS, `${label} can have at most ${MAX_MESSAGE_CHARS} characters`))
+  .superRefine((v, ctx) => {
+    const unknown = new Set<string>();
+    for (const m of v.matchAll(/\{\{([^{}]*)\}\}/g)) if (!(ORDER_PLACEHOLDERS as readonly string[]).includes(m[1].trim())) unknown.add(m[1].trim());
+    if (unknown.size) ctx.addIssue({ code: "custom", message: `${label}: unknown placeholder ${[...unknown].map((u) => `{{${u}}}`).join(", ")}. Allowed: ${PLACEHOLDER_LIST}` });
+  });
+export const WHATSAPP_RE = /^\d{8,15}$/;
+export const TELEGRAM_RE = /^[A-Za-z0-9_]{5,32}$/;
+export const UPI_RE = /^[\w.\-]{2,256}@[A-Za-z]{2,64}$/;
+export const PUBLISHABLE_RE = { razorpay: /^rzp_(test|live)_[A-Za-z0-9]{6,40}$/, stripe: /^pk_(test|live)_[A-Za-z0-9]{10,200}$/ } as const;
+/** Anything that looks like a secret must never be accepted into the (public) storefront config. */
+const SECRET_LOOKING = /^(sk|rk)_|^whsec_|secret/i;
+const FieldRule = z.enum(["required", "optional", "off"]);
+const OrderModesPatch = z.object({
+  hosted: z.object({ enabled: z.boolean() }).partial(),
+  chat: z.object({
+    enabled: z.boolean(),
+    whatsapp: z.object({ enabled: z.boolean(), number: z.string().trim().regex(/^(\d{8,15})?$/, "WhatsApp number: digits only, with country code, 8-15 digits (no +, spaces or dashes)") }).partial(),
+    telegram: z.object({ enabled: z.boolean(), username: z.string().trim().regex(/^([A-Za-z0-9_]{5,32})?$/, "Telegram username: 5-32 letters, digits or underscores, without @") }).partial(),
+    collect: z.object({ name: FieldRule, phone: FieldRule, address: FieldRule, note: FieldRule }).partial(),
+    template: messageText("Message template", 1),
+    confirmation: messageText("Confirmation message", 0),
+  }).partial(),
+  ownPayment: z.object({
+    enabled: z.boolean(),
+    provider: z.enum(["none", "razorpay", "stripe", "upi", "link"]),
+    publishableKey: z.string().trim().max(200).regex(/^[A-Za-z0-9_\-]*$/, "Publishable key has invalid characters")
+      .refine((v) => !SECRET_LOOKING.test(v), "This looks like a secret key. Only the publishable key (rzp_... / pk_...) goes here; save secrets under payment provider settings"),
+    upiId: z.string().trim().regex(/^([\w.\-]{2,256}@[A-Za-z]{2,64})?$/, "UPI id looks like name@bank"),
+    paymentLink: z.string().trim().max(600).refine((v) => v === "" || isHttpsUrl(v), "Payment link must be an https:// URL"),
+  }).partial(),
+}).partial();
+
+export const isMedusaTenant = (t: Tenant) => t.config.source.kind === "medusa" || t.config.hostedMedusa === true;
+
+/** Rules that need the merged result (not just the patch). Throws 422. */
+export function validateOrderModes(om: OrderModes): void {
+  const problems: string[] = [];
+  const { chat, ownPayment: op, hosted } = om;
+  if (chat.enabled) {
+    const wa = chat.whatsapp.enabled && WHATSAPP_RE.test(chat.whatsapp.number);
+    const tg = chat.telegram.enabled && TELEGRAM_RE.test(chat.telegram.username);
+    if (chat.whatsapp.enabled && !wa) problems.push("WhatsApp is on but has no valid number (digits only, with country code, 8-15 digits)");
+    if (chat.telegram.enabled && !tg) problems.push("Telegram is on but has no valid username (5-32 letters, digits or underscores, without @)");
+    if (!wa && !tg) problems.push("Chat orders need at least one channel (WhatsApp or Telegram) enabled with a valid number or username");
+  }
+  if (op.enabled) {
+    if (op.provider === "none") problems.push("Choose a payment provider before turning on your own payment");
+    if (op.provider === "upi" && !UPI_RE.test(op.upiId)) problems.push("UPI payments need a valid UPI id like name@bank");
+    if (op.provider === "link" && !isHttpsUrl(op.paymentLink)) problems.push("Payment link payments need an https:// link");
+  }
+  if ((op.provider === "razorpay" || op.provider === "stripe") && op.publishableKey && !PUBLISHABLE_RE[op.provider].test(op.publishableKey))
+    problems.push(op.provider === "razorpay" ? "Razorpay key id looks like rzp_live_xxxx or rzp_test_xxxx (never the key secret)" : "Stripe publishable key looks like pk_live_xxxx or pk_test_xxxx (never sk_...)");
+  if (op.enabled && (op.provider === "razorpay" || op.provider === "stripe") && !op.publishableKey) problems.push(`${op.provider === "razorpay" ? "Razorpay" : "Stripe"} needs its publishable key`);
+  if (!hosted.enabled && !chat.enabled && !op.enabled) problems.push("At least one way to order must stay enabled");
+  if (problems.length) throw new HttpError(422, "validation_failed", problems[0], { fieldErrors: { orderModes: problems }, formErrors: [] });
+}
+
+/** Medusa / hosted-Medusa stores use the platform checkout only. */
+const hostedOnly = (om: OrderModes): OrderModes => ({ ...om, hosted: { enabled: true }, chat: { ...om.chat, enabled: false }, ownPayment: { ...om.ownPayment, enabled: false } });
+
 export const StorefrontPatchSchema = z.object({
   storeName: text(80).pipe(z.string().min(1, "Store name can't be empty")),
   tagline: text(200),
@@ -86,6 +156,8 @@ export const StorefrontPatchSchema = z.object({
   theme: z.object({ background: z.enum(["white", "warm", "cool"]), fontPair: z.enum(["inter", "serif-sans", "rounded"]) }).partial(),
   faviconUrl: assetUrl,
   pages: z.record(z.enum(STORE_PAGE_KEYS as [StorePageKey, ...StorePageKey[]]), pageMd),
+  /** `ownPayment.secretConfigured` is not part of the schema on purpose: it is server-controlled and silently dropped. */
+  orderModes: OrderModesPatch,
 }).partial();
 export type StorefrontPatch = z.output<typeof StorefrontPatchSchema>;
 
@@ -96,6 +168,11 @@ const whiteLabelOf = (t: Tenant) => (t.config as unknown as { whiteLabel?: boole
 export async function loadStored(svc: Services, tenantId: string): Promise<Record<string, any>> {
   const d = await getDoc<Record<string, any>>(svc, tenantId, STORAGE_KEY(), {});
   const { whiteLabel: _w, ...rest } = isPlain(d) ? d : {};
+  const om = rest.orderModes;
+  if (isPlain(om) && isPlain(om.ownPayment)) { // secretConfigured is server-controlled: never read from the stored doc
+    const { secretConfigured: _s, ...op } = om.ownPayment;
+    rest.orderModes = { ...om, ownPayment: op };
+  }
   return rest;
 }
 const STORAGE_KEY = () => STOREFRONT_DOC;
@@ -104,7 +181,9 @@ export async function getStorefront(svc: Services, tenant: Tenant): Promise<Stor
   const stored = await loadStored(svc, tenant.id);
   const base = { ...DEFAULT_STOREFRONT, storeName: tenant.name || DEFAULT_STOREFRONT.storeName };
   const merged = deepMerge(structuredClone(base) as StorefrontConfig, stored);
-  return { ...merged, whiteLabel: whiteLabelOf(tenant) };
+  let orderModes: OrderModes = { ...merged.orderModes, ownPayment: { ...merged.orderModes.ownPayment, secretConfigured: await ownSecretsConfigured(svc, tenant.id, merged.orderModes.ownPayment.provider) } };
+  if (isMedusaTenant(tenant)) orderModes = hostedOnly(orderModes);
+  return { ...merged, orderModes, whiteLabel: whiteLabelOf(tenant) };
 }
 
 export function accentProblem(hex: string): HttpError | null {
@@ -126,7 +205,10 @@ export async function saveStorefront(svc: Services, tenant: Tenant, raw: unknown
   if (patch.accent) { const p = accentProblem(patch.accent); if (p) throw p; }
   const stored = await loadStored(svc, tenant.id);
   const { pages, ...rest } = patch;
+  if (patch.orderModes && isMedusaTenant(tenant) && (patch.orderModes.chat?.enabled || patch.orderModes.ownPayment?.enabled))
+    throw new HttpError(422, "order_modes_hosted_only", "Stores on Medusa use the platform checkout only: chat orders and your own payment provider are available for Google Sheet / Excel / CSV stores");
   let next = deepMerge(stored, rest);
+  if (patch.orderModes) validateOrderModes(deepMerge(structuredClone(DEFAULT_STOREFRONT.orderModes), next.orderModes));
   if (pages) {
     const cur: Record<string, string> = { ...(isPlain(next.pages) ? next.pages : {}) };
     for (const [k, v] of Object.entries(pages)) { if (v.trim() === "") delete cur[k]; else cur[k] = v; }

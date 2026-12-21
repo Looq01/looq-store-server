@@ -51,13 +51,15 @@ export const razorpayConfigured = (svc: Services) => !!(svc.env.RAZORPAY_KEY_ID 
 export const razorpayWebhookSecret = (svc: Services): string | undefined => (svc.env as { RAZORPAY_WEBHOOK_SECRET?: string }).RAZORPAY_WEBHOOK_SECRET || undefined;
 
 export interface RazorpayOrder { id: string; amount: number; currency: string }
-export async function createRazorpayOrder(svc: Services, o: { amountMinor: number; currency: string; receipt: string; notes?: Record<string, string> }): Promise<RazorpayOrder> {
-  if (!razorpayConfigured(svc)) throw unavailable("payment_not_configured", "Razorpay is not configured for this store");
+/** `creds` = the store owner's own Razorpay keys (order modes); without it the platform keys are used. */
+export async function createRazorpayOrder(svc: Services, o: { amountMinor: number; currency: string; receipt: string; notes?: Record<string, string>; creds?: { keyId: string; keySecret: string } }): Promise<RazorpayOrder> {
+  const keyId = o.creds?.keyId ?? svc.env.RAZORPAY_KEY_ID, keySecret = o.creds?.keySecret ?? svc.env.RAZORPAY_KEY_SECRET;
+  if (!keyId || !keySecret) throw unavailable("payment_not_configured", "Razorpay is not configured for this store");
   let res: Response;
   try {
     res = await fetch("https://api.razorpay.com/v1/orders", {
       method: "POST",
-      headers: { authorization: `Basic ${btoa(`${svc.env.RAZORPAY_KEY_ID}:${svc.env.RAZORPAY_KEY_SECRET}`)}`, "content-type": "application/json" },
+      headers: { authorization: `Basic ${btoa(`${keyId}:${keySecret}`)}`, "content-type": "application/json" },
       body: JSON.stringify({ amount: o.amountMinor, currency: o.currency, receipt: o.receipt, notes: o.notes ?? {} }),
       signal: AbortSignal.timeout(10_000),
     });

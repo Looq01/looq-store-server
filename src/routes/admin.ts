@@ -2,11 +2,12 @@
 import { z } from "zod";
 import { ORDER_STATUSES, type OrderStatus } from "../contract/index.js";
 import type { Ctx, Router } from "../http/router.js";
-import { HttpError, conflict, notFound, tooMany } from "../http/errors.js";
+import { HttpError, conflict, forbidden, notFound, tooMany } from "../http/errors.js";
 import { json } from "../http/respond.js";
 import { getCatalog, sourceInfo } from "../catalog/service.js";
 import { getOrder, listOrders, orderEvents, orderStats, updateOrderStatus } from "../commerce/orders.js";
 import { adjustStock, lowStock, lowStockThreshold, stockLog } from "../commerce/stock.js";
+import { getProviderView, saveProvider } from "../commerce/ownPayment.js";
 import { setSponsored } from "../commerce/ads.js";
 import { MAX_SSE_PER_TENANT, connectionCount, subscribe } from "../commerce/events.js";
 import { clampInt } from "../commerce/util.js";
@@ -53,6 +54,15 @@ export function register(r: Router): void {
     const b = await bodyZ(c, z.object({ status: StatusSchema }), 1024);
     return ok(await updateOrderStatus(c.svc, c.tenant, c.params.id, b.status, actor));
   }, { access: "admin", rate: { limit: 120, windowSec: 60, name: "admin-order-status" } });
+
+  /* ------------------------------ owner's own payment provider (secrets are write-only) ------------------------------ */
+  // Owners only (not staff): this holds the keys to the owner's gateway account.
+  const requireOwner = async (c: Ctx) => { const p = await c.requireAdmin(); if (p.via !== "key" && p.user.role !== "admin") throw forbidden("owner_only", "Only the store owner can change payment provider settings"); };
+  r.get("/api/admin/payments/provider", async (c) => { await requireOwner(c); return ok(await getProviderView(c.svc, c.tenant)); }, { access: "admin" });
+  r.put("/api/admin/payments/provider", async (c) => {
+    await requireOwner(c);
+    return ok(await saveProvider(c.svc, c.tenant, await c.body(z.any(), 4 * 1024)));
+  }, { access: "admin", maxBody: 4 * 1024, rate: { limit: 30, windowSec: 60, name: "admin-payment-provider" } });
 
   /* ------------------------------ stock ------------------------------ */
   r.patch("/api/admin/products/:id/stock", async (c) => {

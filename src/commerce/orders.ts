@@ -25,6 +25,23 @@ export const TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
   refunded: [],
 };
 
+/**
+ * Orders confirmed by the owner outside the platform (chat / UPI / payment link / the owner's own gateway) have no hosted
+ * payment or fulfilment flow: the owner may move them forward by hand, skipping steps. Contract PaymentMethod is unchanged
+ * (the DB column is free text); these values are written by src/commerce/chatOrders.ts only.
+ */
+export const OWNER_MANAGED_METHODS: ReadonlySet<string> = new Set(["chat", "upi", "link", "own_razorpay", "own_stripe"]);
+export const OWNER_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
+  pending: ["paid", "processing", "shipped", "delivered", "cancelled"],
+  paid: ["processing", "shipped", "delivered", "cancelled", "refunded"],
+  processing: ["shipped", "delivered", "cancelled", "refunded"],
+  shipped: ["delivered", "cancelled"],
+  delivered: ["refunded"],
+  cancelled: [],
+  refunded: [],
+};
+export const transitionsFor = (status: OrderStatus, method: string): OrderStatus[] => ((OWNER_MANAGED_METHODS.has(method) ? OWNER_TRANSITIONS : TRANSITIONS)[status] ?? []);
+
 /* ------------------------------ mapping ------------------------------ */
 export function toPublicOrder(o: Order): PublicOrder {
   const { fullName, city, state, pincode, country } = o.address;
@@ -63,7 +80,7 @@ export async function listOrders(svc: Services, tenant: Tenant, o: { status?: Or
   if (o.userId) { where.push("user_id = ?"); args.push(o.userId); }
   const q = o.q?.trim().slice(0, 80);
   if (q) {
-    const ors = ["number = ?"]; const qa: unknown[] = [normOrderNumber(q)];
+    const ors = ["number = ?", "idempotency_key = ?"]; const qa: unknown[] = [normOrderNumber(q), `chat:${q}`]; // chat orders can be found by the ref the shopper's message carries
     if (q.includes("@")) { ors.push("email LIKE ? ESCAPE '\\'"); qa.push(`${escapeLike(normEmail(q))}%`); }
     const digits = q.replace(/\D+/g, "");
     if (digits.length >= 4) { ors.push("phone LIKE ? ESCAPE '\\'"); qa.push(`${digits}%`); }
@@ -128,7 +145,8 @@ export async function updateOrderStatus(svc: Services, tenant: Tenant, id: strin
   if (!row) throw notFound("order_not_found", "No such order");
   const from = row.status as OrderStatus;
   if (from === status) return rowToOrder(row);
-  if (!TRANSITIONS[from]?.includes(status)) throw conflict("invalid_transition", `An order that is ${from} can't be moved to ${status}`, { from, to: status, allowed: TRANSITIONS[from] ?? [] });
+  const allowed = transitionsFor(from, row.payment_method);
+  if (!allowed.includes(status)) throw conflict("invalid_transition", `An order that is ${from} can't be moved to ${status}`, { from, to: status, allowed });
   let pay = row.payment_status as string;
   if (status === "paid") pay = "paid";
   else if (status === "delivered" && row.payment_method === "cod" && pay === "unpaid") pay = "paid"; // cash collected on delivery
@@ -140,6 +158,8 @@ export async function updateOrderStatus(svc: Services, tenant: Tenant, id: strin
   if (pay !== row.payment_status) await logOrderEvent(svc, tenant.id, row.id, "payment", actor, { from: row.payment_status, to: pay, note: "payment status follows the order status" });
   if (status === "cancelled") await restock(svc, tenant, row.id, actor);
   emit(svc, { type: "order.status_changed", tenantId: tenant.id, orderId: row.id, from, to: status });
+  // The owner explicitly confirming "paid" (e.g. a UPI / chat order) is a real payment confirmation: emit it once.
+  if (status === "paid" && row.payment_status === "unpaid" && pay === "paid") emit(svc, { type: "payment.received", tenantId: tenant.id, orderId: row.id });
   background(svc, "mirror-status", mirrorStatus(svc, tenant, row.id, status));
   return rowToOrder({ ...row, status, payment_status: pay, updated_at: now });
 }

@@ -52,11 +52,11 @@ export function requestFingerprint(i: CheckoutInput): string {
 }
 
 /* ------------------------------ create ------------------------------ */
-async function nextNumber(svc: Services, tenantId: string): Promise<string> {
+export async function nextNumber(svc: Services, tenantId: string): Promise<string> {
   const r = await svc.db.first<{ next: number }>("INSERT INTO order_counters (tenant_id, next) VALUES (?, 1001) ON CONFLICT(tenant_id) DO UPDATE SET next = next + 1 RETURNING next", tenantId);
   return `LQ-${r!.next}`;
 }
-const isUnique = (e: unknown) => /UNIQUE|constraint/i.test(e instanceof Error ? e.message : String(e));
+export const isUnique = (e: unknown) => /UNIQUE|constraint/i.test(e instanceof Error ? e.message : String(e));
 
 export async function placeOrder(svc: Services, tenant: Tenant, o: {
   lines: CartLine[]; input: CheckoutInput; userId?: string | null; idempotencyKey?: string | null; requestHash: string; actor: string;
