@@ -62,6 +62,10 @@ export interface Env {
   IMAGE_HOST_ALLOWLIST?: string;
   RAZORPAY_KEY_ID?: string;
   RAZORPAY_KEY_SECRET?: string;
+  /** Webhook secret for platform Razorpay (POST /webhooks/razorpay). Unset => 503 not configured. */
+  RAZORPAY_WEBHOOK_SECRET?: string;
+  /** Per-tenant daily cap for LLM calls (default 500 shopper, half for admin). */
+  AI_DAILY_LIMIT?: string;
   NODE_ENV?: string;
 }
 

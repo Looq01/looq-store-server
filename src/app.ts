@@ -25,7 +25,7 @@ export function buildRouter(): Router {
 }
 const router = buildRouter();
 
-const ALLOW_HEADERS = "Content-Type, Authorization, X-CSRF-Token, X-Cart-Id, X-Order-Token, X-Auth-Mode, X-Admin-Key, X-Tenant, Idempotency-Key, If-None-Match, X-Relay-Key";
+const ALLOW_HEADERS = "Content-Type, Authorization, X-CSRF-Token, X-Cart-Id, X-Order-Token, X-Auth-Mode, X-Admin-Key, X-Tenant, Idempotency-Key, If-None-Match, X-Relay-Key, X-MCP-Key, X-Actor";
 const EXPOSE_HEADERS = "ETag, Retry-After, Content-Disposition, X-Request-Id";
 
 function originAllowed(svc: Services, origin: string): boolean {
