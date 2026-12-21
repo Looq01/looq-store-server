@@ -12,7 +12,7 @@ const db = new NodeSqlite(":memory:");
 db.migrate(resolve(root, "migrations"));
 const pending = [];
 const svc = {
-  env: { NODE_ENV: "development", ADMIN_KEY: "test-admin-key-123", SESSION_SECRET: "s".repeat(48), STOREFRONT_URL: "http://{slug}.shop.test", ADMIN_URL: "http://{slug}.admin.test", PUBLIC_API_URL: "http://api.test", MAILER: "console", ALLOW_TENANT_HEADER: "true" },
+  env: { NODE_ENV: "development", TRUST_PROXY: "true", ADMIN_KEY: "test-admin-key-123", SESSION_SECRET: "s".repeat(48), STOREFRONT_URL: "http://{slug}.shop.test", ADMIN_URL: "http://{slug}.admin.test", PUBLIC_API_URL: "http://api.test", MAILER: "console", ALLOW_TENANT_HEADER: "true" },
   db, kv: new MemoryKv(), waitUntil: (p) => { pending.push(p); },
 };
 const flush = () => Promise.all(pending.splice(0));

@@ -3,6 +3,7 @@ import type { Order, OrderStatus } from "../contract/index.js";
 import type { Services } from "../services.js";
 import type { Tenant } from "../tenancy/tenants.js";
 import { decryptString, signJwtRS256 } from "../crypto/index.js";
+import { safeRow } from "../catalog/csv.js";
 import {
   MAX_GRID_ROWS, SourceError, serialize,
   type CatalogSource, type LoadOpts, type LoadResult, type MirrorStockDelta, type SourceWriteInfo,
@@ -202,13 +203,14 @@ async function columnA(svc: Services, tenant: Tenant, tab: OrderTab): Promise<st
 }
 
 const addr = (o: Order) => [o.address.line1, o.address.line2].filter(Boolean).join(", ");
-export const orderRow = (o: Order): (string | number)[] => [
+/** Every row written into the owner's sheet / workbook goes through safeRow: customer text must never become a formula. */
+export const orderRow = (o: Order): (string | number)[] => safeRow([
   o.id, o.number, o.status, o.paymentMethod, o.paymentStatus, o.subtotal, o.shipping, o.total, o.currency,
   o.address.fullName, o.address.phone, o.address.email ?? "", addr(o), o.address.city, o.address.state, o.address.pincode, o.address.country,
   o.delivery, o.createdAt, o.updatedAt,
-];
+]);
 export const itemRows = (o: Order): (string | number)[][] =>
-  o.lines.map((l) => [o.id, o.number, l.productId, l.variantId, l.sku ?? "", l.title, l.variantLabel ?? "", l.qty, l.unitPrice, l.lineTotal]);
+  o.lines.map((l) => safeRow([o.id, o.number, l.productId, l.variantId, l.sku ?? "", l.title, l.variantLabel ?? "", l.qty, l.unitPrice, l.lineTotal]));
 
 async function mirrorOrder(svc: Services, tenant: Tenant, order: Order): Promise<void> {
   await serialize(`gsheet:${tenant.id}`, async () => {
@@ -217,7 +219,7 @@ async function mirrorOrder(svc: Services, tenant: Tenant, order: Order): Promise
     if (ids.includes(order.id)) return; // idempotent
     await append(svc, tenant, "looq_orders", [orderRow(order)]);
     await append(svc, tenant, "looq_order_items", itemRows(order));
-    await append(svc, tenant, "looq_order_events", [[new Date().toISOString(), order.id, order.number, "created", order.status]]);
+    await append(svc, tenant, "looq_order_events", [safeRow([new Date().toISOString(), order.id, order.number, "created", order.status])]);
   });
 }
 async function mirrorStatus(svc: Services, tenant: Tenant, orderId: string, status: OrderStatus): Promise<void> {
@@ -240,13 +242,13 @@ async function mirrorStatus(svc: Services, tenant: Tenant, orderId: string, stat
         }),
       });
     }
-    await append(svc, tenant, "looq_order_events", [[now, orderId, "", "status", status]]);
+    await append(svc, tenant, "looq_order_events", [safeRow([now, orderId, "", "status", status])]);
   });
 }
 async function mirrorStockDelta(svc: Services, tenant: Tenant, d: MirrorStockDelta): Promise<void> {
   await serialize(`gsheet:${tenant.id}`, async () => {
     await ensureOrderTabs(svc, tenant);
-    await append(svc, tenant, "looq_stock_log", [[d.at ?? new Date().toISOString(), d.productHandle, d.variantId, d.sku ?? "", d.delta, d.reason, d.orderId ?? "", d.actor ?? ""]]);
+    await append(svc, tenant, "looq_stock_log", [safeRow([d.at ?? new Date().toISOString(), d.productHandle, d.variantId, d.sku ?? "", d.delta, d.reason, d.orderId ?? "", d.actor ?? ""])]);
   });
 }
 

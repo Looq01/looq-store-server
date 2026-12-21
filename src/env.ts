@@ -9,8 +9,14 @@ export interface Env {
   BASE_DOMAIN?: string;
   /** Tenant used when no subdomain matches (local dev / single-store installs). */
   DEFAULT_TENANT?: string;
-  /** Allow `X-Tenant: slug` header to pick the tenant (dev only). */
+  /** Allow `X-Tenant: slug` header to pick the tenant. Default: only when NODE_ENV=development. Never enable it in production. */
   ALLOW_TENANT_HEADER?: string;
+  /** Node only: "true" when a reverse proxy you control sits in front; then X-Forwarded-For / X-Forwarded-Proto are used. Default false. */
+  TRUST_PROXY?: string;
+  /** Node only: how many proxies append to X-Forwarded-For (default 1). The client IP is taken that many entries from the right. */
+  TRUST_PROXY_HOPS?: string;
+  /** Node only: "true" disables the DNS-level egress guard (outbound fetches to private/loopback addresses are blocked otherwise). */
+  ALLOW_PRIVATE_FETCH?: string;
   /** Long random secret: signs tokens/CSRF and derives the key that encrypts stored credentials. REQUIRED in production. */
   SESSION_SECRET?: string;
   /** One-time bootstrap key for creating the first admin (POST /api/admin/bootstrap-admin) and platform signup. */
@@ -71,3 +77,20 @@ export interface Env {
 
 export const isTrue = (v: string | undefined, def = false): boolean => (v == null || v === "" ? def : /^(1|true|yes|on)$/i.test(v));
 export const listOf = (v: string | undefined): string[] => (v ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+
+/** Minimum length of SESSION_SECRET outside development. */
+export const MIN_SECRET_LENGTH = 32;
+/** Minimum length of ADMIN_KEY outside development (shorter keys are ignored). */
+export const MIN_ADMIN_KEY_LENGTH = 16;
+/** Misconfigurations of a non-development deployment (the Node entry refuses to boot on `fatal` when NODE_ENV=production). */
+export function configProblems(env: Env): { fatal: string[]; warn: string[] } {
+  const fatal: string[] = [], warn: string[] = [];
+  if (env.NODE_ENV === "development") return { fatal, warn };
+  if (!env.SESSION_SECRET || env.SESSION_SECRET.length < MIN_SECRET_LENGTH) fatal.push(`SESSION_SECRET must be a random string of at least ${MIN_SECRET_LENGTH} characters`);
+  if (isTrue(env.ALLOW_TENANT_HEADER)) fatal.push("ALLOW_TENANT_HEADER=true lets any caller pick any store with an X-Tenant header; remove it");
+  if (env.ADMIN_KEY && env.ADMIN_KEY.length < MIN_ADMIN_KEY_LENGTH) warn.push(`ADMIN_KEY is shorter than ${MIN_ADMIN_KEY_LENGTH} characters and is ignored`);
+  if (!listOf(env.CORS_ORIGINS).length) warn.push("CORS_ORIGINS is empty: no browser origin can call the API with credentials");
+  if (!env.STOREFRONT_URL && !env.BASE_DOMAIN && !env.PUBLIC_API_URL) warn.push("none of STOREFRONT_URL / BASE_DOMAIN / PUBLIC_API_URL is set: e-mail links cannot be built, so no verification or reset mail is sent");
+  if (!env.DB && !isTrue(env.TRUST_PROXY)) warn.push("TRUST_PROXY is not true: clients behind a reverse proxy all share one rate-limit bucket (set it when a proxy you control is in front)");
+  return { fatal, warn };
+}

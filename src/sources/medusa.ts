@@ -3,7 +3,7 @@ import type { Product, Variant } from "../contract/index.js";
 import type { Services } from "../services.js";
 import type { Tenant } from "../tenancy/tenants.js";
 import { categoryFromPath } from "../catalog/categories.js";
-import { SourceError, type CatalogSource, type SourceWriteInfo } from "./types.js";
+import { SourceError, assertPublicHttpsUrl, type CatalogSource, type SourceWriteInfo } from "./types.js";
 
 const MAX_PRODUCTS = 5000;
 const PAGE = 100;
@@ -22,10 +22,12 @@ const num = (v: unknown): number | undefined => {
 async function mget(base: string, key: string, path: string): Promise<any> {
   let res: Response;
   try {
-    res = await fetch(`${base.replace(/\/+$/, "")}${path}`, { headers: { "x-publishable-api-key": key, accept: "application/json" }, signal: AbortSignal.timeout(20_000) });
+    // redirect: "manual": a Medusa host must not be able to bounce the server to an internal address
+    res = await fetch(`${base.replace(/\/+$/, "")}${path}`, { headers: { "x-publishable-api-key": key, accept: "application/json" }, redirect: "manual", signal: AbortSignal.timeout(20_000) });
   } catch (e) {
     throw new SourceError("medusa_unreachable", `Could not reach Medusa: ${e instanceof Error ? e.message : "network error"}`, 502);
   }
+  if (res.status >= 300 && res.status < 400) throw new SourceError("medusa_redirect", "Medusa answered with a redirect; use its final https address.", 502);
   if (res.status === 401 || res.status === 403) throw new SourceError("medusa_auth", "Medusa rejected the publishable API key.", 502);
   if (!res.ok) throw new SourceError("medusa_error", `Medusa answered ${res.status}`, 502);
   return res.json();
@@ -115,9 +117,11 @@ export function mapMedusaProduct(p: any, currency: string, cats: Map<string, Cat
   };
 }
 
-export async function fetchMedusaProducts(tenant: Tenant, force = false): Promise<Product[]> {
+/** `svc` (when given) turns on the public-https-host check outside development; the stored URL was validated on save, this re-checks at use. */
+export async function fetchMedusaProducts(tenant: Tenant, force = false, svc?: Services): Promise<Product[]> {
   const m = tenant.config.source.medusa;
   if (!m?.baseUrl || !m.publishableKey) throw new SourceError("medusa_not_configured", "Medusa is not configured (base URL and publishable key are required).", 409);
+  if (svc && svc.env.NODE_ENV !== "development") assertPublicHttpsUrl(m.baseUrl, "Medusa URL");
   const key = `${tenant.id}|${m.baseUrl}`;
   const hit = cache.get(key);
   if (!force && hit && Date.now() - hit.at < TTL_MS) return hit.products;
@@ -145,7 +149,7 @@ export const medusaSource: CatalogSource = {
       reason: "This store checks out directly through Medusa.",
     };
   },
-  async load(_svc, tenant, opts) {
-    return { kind: "products", products: await fetchMedusaProducts(tenant, !!opts.force), report: null };
+  async load(svc, tenant, opts) {
+    return { kind: "products", products: await fetchMedusaProducts(tenant, !!opts.force, svc), report: null };
   },
 };

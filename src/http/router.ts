@@ -6,6 +6,8 @@ import { HttpError, badRequest, forbidden, tooMany, unauthorized, unavailable } 
 import { parseCookies } from "./cookies.js";
 import { loadSession, type SessionInfo } from "../auth/session.js";
 import { safeEqual } from "../crypto/index.js";
+import { MIN_ADMIN_KEY_LENGTH } from "../env.js";
+import { clientIp } from "./peer.js";
 
 export type Access = "public" | "user" | "admin";
 export interface RouteOpts {
@@ -38,7 +40,7 @@ export class Ctx {
   private _principal: Principal | null | undefined;
   constructor(public req: Request, public svc: Services, public opts: RouteOpts, public requestId: string) {
     this.url = new URL(req.url);
-    this.ip = req.headers.get("cf-connecting-ip") ?? req.headers.get("x-forwarded-for")?.split(",")[0].trim() ?? req.headers.get("x-real-ip") ?? "unknown";
+    this.ip = clientIp(req, svc.env);
     this.cookies = parseCookies(req.headers.get("cookie"));
   }
   header(name: string): string | null { return this.req.headers.get(name); }
@@ -86,12 +88,13 @@ export class Ctx {
     const cookieTok = this.cookies["ls_session"];
     const adminKey = this.req.headers.get("x-admin-key");
     try {
-      const token = bearer?.toLowerCase().startsWith("bearer ") ? bearer.slice(7).trim() : cookieTok;
+      const isBearer = !!bearer && bearer.toLowerCase().startsWith("bearer ");
+      const token = isBearer ? bearer!.slice(7).trim() : cookieTok;
       if (token) {
         const s = await loadSession(this.svc, this.tenant.id, token);
-        if (s) p = { user: s.user, via: bearer ? "bearer" : "cookie", session: s };
+        if (s) p = { user: s.user, via: isBearer ? "bearer" : "cookie", session: s };
       }
-      if (!p && adminKey && this.svc.env.ADMIN_KEY && safeEqual(adminKey, this.svc.env.ADMIN_KEY)) {
+      if (!p && adminKey && adminKeyUsable(this.svc.env) && safeEqual(adminKey, this.svc.env.ADMIN_KEY!)) {
         p = { via: "key", user: { id: "admin-key", email: "", name: "Setup key", role: "admin", emailVerified: true, provider: "password", createdAt: "" } };
       }
     } catch (e) {
@@ -112,6 +115,11 @@ export class Ctx {
     if (p.user.role !== "admin" && p.user.role !== "staff") throw forbidden("not_admin", "This account has no admin access");
     return p;
   }
+}
+
+/** The setup key only works when it is long enough (outside development), so a weak key can't be brute-forced into a platform-wide credential. */
+export function adminKeyUsable(env: { ADMIN_KEY?: string; NODE_ENV?: string }): boolean {
+  return !!env.ADMIN_KEY && (env.NODE_ENV === "development" || env.ADMIN_KEY.length >= MIN_ADMIN_KEY_LENGTH);
 }
 
 export type Handler = (c: Ctx) => Promise<Response> | Response;

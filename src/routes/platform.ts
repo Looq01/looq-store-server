@@ -4,11 +4,12 @@ import { HttpError, conflict, forbidden, notFound } from "../http/errors.js";
 import { cachedJson, json } from "../http/respond.js";
 import { background } from "../services.js";
 import { isTrue } from "../env.js";
+import { adminKeyUsable } from "../http/router.js";
 import { hashPassword, safeEqual } from "../crypto/index.js";
 import { getAuthConfig, isGoogleConfigured, requireFullAdmin, saveAuthConfig } from "../auth/guard.js";
 import { revokeAllSessions } from "../auth/session.js";
 import { cleanText, emailSchema, nameSchema, passwordSchema, roleSchema } from "../auth/validate.js";
-import { adminUser, appBase, createUser, findUserById, issueToken, type UserRow } from "../auth/users.js";
+import { adminUser, appBase, createUser, linkOrigin, findUserById, issueToken, type UserRow } from "../auth/users.js";
 import { verifyEmailMail } from "../mail/templates.js";
 import { sendMail } from "../mail/index.js";
 import { clearTenantCache, createTenant, normalizeSlug, slugAvailable, suggestSlug, updateTenant, type Tenant } from "../tenancy/tenants.js";
@@ -43,7 +44,7 @@ export function register(r: Router): void {
   r.post("/api/admin/bootstrap-admin", async (c) => {
     // must be the setup key itself, not merely an admin session
     const key = c.header("x-admin-key") ?? "";
-    if (!c.svc.env.ADMIN_KEY || !safeEqual(key, c.svc.env.ADMIN_KEY)) throw forbidden("admin_key_required", "The setup key is required");
+    if (!adminKeyUsable(c.svc.env) || !safeEqual(key, c.svc.env.ADMIN_KEY!)) throw forbidden("admin_key_required", "The setup key is required");
     const body = await c.body(z.object({ name: nameSchema, email: emailSchema, password: passwordSchema }));
     const hash = await hashPassword(body.password);
     const u = await createUser(c.svc, c.tenant.id, { email: body.email, name: body.name, passwordHash: hash, role: "admin", verified: true });
@@ -150,15 +151,15 @@ export function register(r: Router): void {
       if (!(await slugAvailable(c.svc, slug))) throw conflict("subdomain_taken", "That address is taken or reserved", { suggestion: await suggestSlug(c.svc, body.subdomain) });
     } else slug = await suggestSlug(c.svc, body.storeName);
     const hash = await hashPassword(body.password);
+    // build the links first: with no trustworthy base URL configured we refuse before creating anything
+    const storefrontUrl = tpl(c.svc.env.STOREFRONT_URL, slug) || (c.svc.env.BASE_DOMAIN ? `https://${slug}.${c.svc.env.BASE_DOMAIN}` : linkOrigin(c.svc, slug, c.url.origin));
+    const adminUrl = tpl(c.svc.env.ADMIN_URL, slug) || `${storefrontUrl}/admin`;
     let tenant: Tenant;
     try { tenant = await createTenant(c.svc, slug, body.storeName, { source: { kind: "demo" } }); }
     catch { throw conflict("subdomain_taken", "That address was just taken, pick another", { suggestion: await suggestSlug(c.svc, slug) }); }
     // the owner proves their mailbox before the first sign-in (default AuthConfig.requireEmailVerification = true)
     const admin = await createUser(c.svc, tenant.id, { email: body.email, name: body.name, passwordHash: hash, role: "admin", verified: false });
     if (!admin) { await c.svc.db.run("DELETE FROM tenants WHERE id = ?", tenant.id); clearTenantCache(); throw new HttpError(500, "internal_error", "Could not create the store"); }
-    const fallback = (c.svc.env.PUBLIC_API_URL ?? c.url.origin).replace(/\{slug\}/g, slug).replace(/\/+$/, "");
-    const storefrontUrl = tpl(c.svc.env.STOREFRONT_URL, slug) || (c.svc.env.BASE_DOMAIN ? `https://${slug}.${c.svc.env.BASE_DOMAIN}` : fallback);
-    const adminUrl = tpl(c.svc.env.ADMIN_URL, slug) || `${storefrontUrl}/admin`;
     background(c.svc, "platform-verify-mail", (async () => {
       const raw = await issueToken(c.svc, tenant.id, admin.id, "verify", 24 * 3600);
       await sendMail(c.svc, verifyEmailMail(tenant.name, admin.email, admin.name, `${appBase(c.svc, tenant, "admin", adminUrl)}/verify?token=${encodeURIComponent(raw)}`));

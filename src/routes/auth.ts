@@ -11,7 +11,7 @@ import { getAuthConfig, isGoogleConfigured } from "../auth/guard.js";
 import { googleCallback, googleStart } from "../auth/google.js";
 import { emailSchema, MIN_PASSWORD, nameSchema, passwordSchema, phoneSchema, tokenSchema } from "../auth/validate.js";
 import {
-  appBase, appFor, clearSessionCookies, cookieBase, consumeToken, createUser, findUserByEmail, findUserById, issueToken, nowSec, publicUser,
+  appBase, appFor, linkOrigin, clearSessionCookies, cookieBase, consumeToken, createUser, findUserByEmail, findUserById, issueToken, nowSec, publicUser,
   setSessionCookies, type UserRow,
 } from "../auth/users.js";
 import { alreadyRegisteredMail, passwordChangedMail, resetPasswordMail, verifyEmailMail } from "../mail/templates.js";
@@ -32,9 +32,8 @@ const invalidCredentials = () => new HttpError(401, "invalid_credentials", "Inco
 const invalidToken = () => badRequest("invalid_token", "This link is invalid or has expired");
 
 const emailHash = async (email: string) => (await sha256Hex(email)).slice(0, 24);
-const fallbackBase = (c: Ctx) => c.svc.env.PUBLIC_API_URL?.replace(/\{slug\}/g, c.tenant.slug) || c.url.origin;
 const linkFor = (c: Ctx, tenant: Tenant, role: string, path: string, token: string) =>
-  `${appBase(c.svc, tenant, appFor(role, c.svc), fallbackBase(c))}${path}?token=${encodeURIComponent(token)}`;
+  `${appBase(c.svc, tenant, appFor(role, c.svc), "") || linkOrigin(c.svc, tenant.slug, c.url.origin)}${path}?token=${encodeURIComponent(token)}`;
 
 /** Fire-and-forget so the response time doesn't reveal whether a mail was sent. */
 function mailLater(c: Ctx, label: string, job: () => Promise<MailMessage | null>) {
@@ -73,6 +72,7 @@ export function register(r: Router): void {
     const body = await c.body(z.object({ name: nameSchema, email: emailSchema, password: passwordSchema }));
     const cfg = await getAuthConfig(c.svc, c.tenant);
     if (!cfg.allowSignups) throw forbidden("signups_disabled", "New sign-ups are turned off for this store");
+    await rateLimit(c.svc, "auth-register-email", `${c.tenant.id}:${await emailHash(body.email)}`, 4, 3600); // stops mail-bombing one address through sign-up
     const passwordHash = await hashPassword(body.password); // always hash: same cost whether or not the account exists
     const existing = await findUserByEmail(c.svc, c.tenant.id, body.email);
     const generic = () => ok({ ok: true, verificationRequired: cfg.requireEmailVerification }, 201);

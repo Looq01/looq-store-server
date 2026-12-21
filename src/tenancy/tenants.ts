@@ -104,7 +104,12 @@ export async function resolveTenant(svc: Services, req: Request): Promise<Tenant
   const base = (env.BASE_DOMAIN ?? "").toLowerCase();
   let slug: string | null = null;
   if (base && host.endsWith(`.${base}`)) slug = host.slice(0, -(base.length + 1)).split(".").pop() ?? null;
-  if (!slug && isTrue(env.ALLOW_TENANT_HEADER, true)) slug = req.headers.get("x-tenant");
+  // X-Tenant lets a caller pick ANY store: it exists for local development and tests only (default off outside NODE_ENV=development)
+  if (!slug && isTrue(env.ALLOW_TENANT_HEADER, env.NODE_ENV === "development")) {
+    const h = (req.headers.get("x-tenant") ?? "").trim().toLowerCase();
+    if (h && !/^[a-z0-9][a-z0-9-]{0,39}$/.test(h)) return null;
+    slug = h || null;
+  }
   const def = env.DEFAULT_TENANT ?? "demo";
   if (!slug && base && host === base) return null; // bare platform domain: no store
   const wanted = slug ?? def;

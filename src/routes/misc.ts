@@ -46,7 +46,8 @@ export function register(r: Router): void {
       const store = cfg.storeName || c.tenant.name;
       await sendMail(c.svc, {
         to: b.email, subject: `We got your message — ${store}`,
-        text: `Hi ${b.name},\n\nThanks for contacting ${store}. We've received your message and will reply as soon as we can${cfg.contact.hours ? ` (support hours: ${cfg.contact.hours})` : ""}.\n\nYour message:\n${b.message.slice(0, 1000)}\n\n— ${store}`,
+        // deliberately does NOT quote the sender's text: anyone could otherwise make us mail arbitrary content to any address
+        text: `Hello,\n\nThanks for contacting ${store}. We've received your message and will reply as soon as we can${cfg.contact.hours ? ` (support hours: ${cfg.contact.hours})` : ""}.\n\nIf you didn't write to us, you can ignore this email.\n\n— ${store}`,
       });
       if (cfg.contact.email) await sendMail(c.svc, { to: cfg.contact.email, subject: `New contact message: ${b.subject || "(no subject)"}`.slice(0, 200), text: `From: ${b.name} <${b.email}>${b.phone ? ` / ${b.phone}` : ""}${b.orderNumber ? `\nOrder: ${b.orderNumber}` : ""}\n\n${b.message}` });
     })());

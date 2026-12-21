@@ -15,6 +15,7 @@ import { formatMoney } from "../contract/money.js";
 import { cleanData } from "../ai/sanitize.js";
 import { compact, isActive, inStock, runShopperTool, searchCatalogue } from "../ai/tools.js";
 import type { Tenant } from "../tenancy/tenants.js";
+import { requireFullAdmin } from "../auth/guard.js";
 
 const PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const KEYS_DOC = "mcp:keys";
@@ -156,6 +157,7 @@ export function registerMcp(r: Router): void {
     return json({ enabled: c.tenant.config.mcpEnabled === true, keys: doc.keys.map(({ hash: _h, ...k }) => k) });
   }, { access: "admin" });
   r.post("/api/admin/mcp/keys", async (c) => {
+    await requireFullAdmin(c);
     if (c.tenant.config.mcpEnabled !== true) throw forbidden("mcp_disabled", MCP_DISABLED_MESSAGE);
     const b = await c.body(z.object({ label: z.string().trim().max(60).optional() }), 1024);
     const doc = await getDoc<{ keys: KeyRec[] }>(c.svc, c.tenant.id, KEYS_DOC, { keys: [] });
@@ -166,6 +168,7 @@ export function registerMcp(r: Router): void {
     return json({ id: rec.id, label: rec.label, createdAt: rec.createdAt, key, note: "Copy this key now; it is shown only once." }, 201);
   }, { access: "admin", maxBody: 1024 });
   r.del("/api/admin/mcp/keys/:id", async (c) => {
+    await requireFullAdmin(c);
     const doc = await getDoc<{ keys: KeyRec[] }>(c.svc, c.tenant.id, KEYS_DOC, { keys: [] });
     if (!doc.keys.some((k) => k.id === c.params.id)) throw notFound("key_not_found", "No such key");
     await putDoc(c.svc, c.tenant.id, KEYS_DOC, { keys: doc.keys.filter((k) => k.id !== c.params.id) });

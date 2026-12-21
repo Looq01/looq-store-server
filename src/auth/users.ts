@@ -5,6 +5,7 @@ import type { Ctx } from "../http/router.js";
 import { isTrue } from "../env.js";
 import { randomId, randomToken, sha256Hex } from "../crypto/index.js";
 import { serializeCookie } from "../http/cookies.js";
+import { unavailable } from "../http/errors.js";
 import { rowToUser, SESSION_TTL_SECONDS } from "./session.js";
 
 export const nowSec = () => Math.floor(Date.now() / 1000);
@@ -104,5 +105,16 @@ export function appBase(svc: Services, tenant: Tenant, app: AppKind, fallback = 
   const tpl = app === "admin" ? svc.env.ADMIN_URL : svc.env.STOREFRONT_URL;
   const base = tpl ? tpl.replace(/\{slug\}/g, tenant.slug) : fallback;
   return base.replace(/\/+$/, "");
+}
+/**
+ * Origin for links that are E-MAILED to users (verify / reset). Never derived from the Host header outside development:
+ * an attacker could request a reset for a victim with `Host: evil.example` and get the victim's token mailed to their own site.
+ */
+export function linkOrigin(svc: Services, slug: string, requestOrigin: string): string {
+  const api = svc.env.PUBLIC_API_URL;
+  if (api) return api.replace(/\{slug\}/g, slug).replace(/\/+$/, "");
+  if (svc.env.NODE_ENV === "development") return requestOrigin;
+  if (svc.env.BASE_DOMAIN) return `https://${slug}.${svc.env.BASE_DOMAIN}`;
+  throw unavailable("misconfigured", "Set STOREFRONT_URL, BASE_DOMAIN or PUBLIC_API_URL so e-mail links can be built");
 }
 export const appFor = (role: string, svc: Services): AppKind => ((role === "admin" || role === "staff") && svc.env.ADMIN_URL ? "admin" : "storefront");

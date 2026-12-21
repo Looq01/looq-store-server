@@ -2,7 +2,7 @@
 import type { Order, OrderStatus } from "../contract/index.js";
 import type { Services } from "../services.js";
 import type { Tenant } from "../tenancy/tenants.js";
-import { parseCsv } from "../catalog/csv.js";
+import { parseCsv, safeRow } from "../catalog/csv.js";
 import { patchXlsx, readXlsxSheets, type WriteSheet } from "../catalog/xlsx.js";
 import { orderRow, itemRows, ORDER_TABS } from "./gsheet.js";
 import { localFilesAvailable, localRevision, readLocalFile, writeLocalFileAtomic } from "./localfile.js";
@@ -68,12 +68,24 @@ async function fetchFile(svc: Services, url: string, prevRevision?: string, forc
     if (etag) headers["if-none-match"] = etag;
     if (lm) headers["if-modified-since"] = lm;
   }
-  let res: Response;
-  try {
-    res = await fetch(u, { headers, redirect: "follow", signal: AbortSignal.timeout(30_000) });
-  } catch (e) {
-    throw new SourceError("file_unreachable", `Could not download the file: ${e instanceof Error ? e.message : "network error"}`, 502);
+  // redirects are followed by hand (max 4), re-checking every hop: a public URL must not be able to bounce us to an internal address
+  let res: Response | undefined;
+  let target = u;
+  for (let hop = 0; hop < 5; hop++) {
+    try {
+      res = await fetch(target, { headers, redirect: "manual", signal: AbortSignal.timeout(30_000) });
+    } catch (e) {
+      throw new SourceError("file_unreachable", `Could not download the file: ${e instanceof Error ? e.message : "network error"}`, 502);
+    }
+    const loc = res.status >= 300 && res.status < 400 && res.status !== 304 ? res.headers.get("location") : null;
+    if (!loc) break;
+    void res.body?.cancel().catch(() => {});
+    let next: string;
+    try { next = new URL(loc, target).toString(); } catch { throw new SourceError("file_unreachable", "The file URL redirects to an invalid address.", 502); }
+    target = checkFileUrl(svc, next);
+    if (hop === 4) throw new SourceError("file_unreachable", "The file URL redirects too many times.", 502);
   }
+  if (!res) throw new SourceError("file_unreachable", "Could not download the file.", 502);
   if (res.status === 304) return { bytes: null, revision: prevRevision ?? "" };
   if (!res.ok) throw new SourceError("file_unreachable", `The file URL answered ${res.status}. Check the link and that it is public.`, res.status === 404 ? 404 : 502);
   const bytes = await readCapped(res);
@@ -134,7 +146,7 @@ async function syncLocalXlsx(svc: Services, tenant: Tenant, overrides: { order?:
       { name: "looq_order_items", rows: [[...ORDER_TABS.looq_order_items], ...orders.flatMap(itemRows)] },
       { name: "looq_stock_log", rows: [[...ORDER_TABS.looq_stock_log], ...stock.map((r) => {
         const i = r.variant_key.indexOf(":");
-        return [r.created_at, i < 0 ? r.variant_key : r.variant_key.slice(0, i), i < 0 ? "" : r.variant_key.slice(i + 1), "", r.delta, r.reason, r.order_id ?? "", ""];
+        return safeRow([r.created_at, i < 0 ? r.variant_key : r.variant_key.slice(0, i), i < 0 ? "" : r.variant_key.slice(i + 1), "", r.delta, r.reason, r.order_id ?? "", ""]);
       })] },
     ];
     const original = (await readLocalFile(path)).bytes;

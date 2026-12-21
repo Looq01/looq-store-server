@@ -102,6 +102,7 @@ export function register(r: Router): void {
   /* ------------------------------ checkout ------------------------------ */
   r.post("/api/checkout", async (c) => {
     const body = await bodyZ(c, CheckoutSchema, 8 * 1024);
+    await rateLimit(c.svc, "checkout-tenant", c.tenant.id, 600, 3600); // unauthenticated order creation: cap per store as well as per IP
     // The AI assistant can never complete a payment unless this tenant is on our hosted Medusa AND opted in.
     if (isAiActor(c, body.actor) && !assertAiMayPay(c.tenant)) throw forbidden("ai_cannot_pay", "The shopping assistant can't place or pay for orders. Please complete checkout yourself.");
 
@@ -175,6 +176,7 @@ export function register(r: Router): void {
     try { ev = JSON.parse(raw); } catch { throw new HttpError(400, "invalid_json", "Body must be JSON"); }
     const type = String(ev?.event ?? "");
     const pay = ev?.payload?.payment?.entity;
+    const ordE = ev?.payload?.order?.entity;
     const rzpOrderId = String(pay?.order_id ?? ev?.payload?.order?.entity?.id ?? "");
     if (!rzpOrderId || !/^(payment\.captured|order\.paid|payment\.failed)$/.test(type)) return json({ ok: true, ignored: true });
     // one platform-wide webhook URL: the order (globally unique gateway id) tells us the tenant
@@ -184,8 +186,10 @@ export function register(r: Router): void {
     if (!tenant) return json({ ok: true, ignored: true });
     if (type === "payment.failed") { await markPaymentFailed(c.svc, tenant, row.id, "razorpay", String(pay?.error_description ?? "Payment failed").slice(0, 200)); return json({ ok: true }); }
     const paymentId = String(pay?.id ?? ev?.payload?.order?.entity?.id ?? rzpOrderId);
-    if (pay?.amount !== undefined && Number(pay.amount) !== Math.round(Number(row.total) * 100)) {
-      await logOrderEvent(c.svc, tenant.id, row.id, "payment", "razorpay", { note: `Ignored ${type}: amount mismatch (${Number(pay.amount)} vs ${Math.round(Number(row.total) * 100)})` });
+    // never mark an order paid without an amount that matches the order total (payment entity, else the order entity)
+    const paidMinor = pay?.amount ?? ordE?.amount_paid ?? ordE?.amount;
+    if (paidMinor == null || Number(paidMinor) !== Math.round(Number(row.total) * 100)) {
+      await logOrderEvent(c.svc, tenant.id, row.id, "payment", "razorpay", { note: `Ignored ${type}: amount mismatch (${paidMinor == null ? "missing" : Number(paidMinor)} vs ${Math.round(Number(row.total) * 100)})` });
       return json({ ok: true, ignored: "amount_mismatch" });
     }
     await markPaid(c.svc, tenant, row.id, { ref: paymentId, actor: "razorpay", rzpPaymentId: pay?.id ? String(pay.id) : undefined });
@@ -196,12 +200,14 @@ export function register(r: Router): void {
   // Public, tenant scoped, rate limited. The storefront treats any failure here as non-fatal (the chat message / payment still goes ahead).
   r.post("/api/orders/chat", async (c) => {
     const b = await bodyZ(c, ChatOrderSchema, 8 * 1024);
+    await rateLimit(c.svc, "chat-order-tenant", c.tenant.id, 300, 3600);
     const res = await placeChatOrder(c.svc, c.tenant, b);
     return ok({ ref: b.ref, orderNumber: res.order.number, token: res.token, total: res.order.total, currency: res.order.currency }, res.replay ? 200 : 201, res.replay ? { "idempotent-replay": "true" } : {});
   }, { rate: { limit: 10, windowSec: 60, name: "chat-order" }, maxBody: 8 * 1024 });
 
   r.post("/api/orders/own-payment", async (c) => {
     const b = await bodyZ(c, OwnPaymentOrderSchema, 8 * 1024);
+    await rateLimit(c.svc, "own-payment-tenant", c.tenant.id, 300, 3600);
     const res = await placeOwnPaymentOrder(c.svc, c.tenant, b, { origin: c.header("origin"), requestOrigin: c.url.origin });
     const o = res.own;
     const common = { ref: b.ref, orderNumber: res.order.number, token: res.token, total: res.order.total, currency: res.order.currency, provider: o?.provider };

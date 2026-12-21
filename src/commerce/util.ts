@@ -28,9 +28,24 @@ export function stripHtml(s: string): string {
   out = out.replace(/</g, "&lt;");
   return out;
 }
+const NAMED_ENT: Record<string, string> = { colon: ":", tab: "", newline: "", amp: "&", lpar: "(", rpar: ")", sol: "/" };
+/** What a browser/markdown renderer would see as the URL: entities decoded, tabs/newlines removed (ignored inside a scheme), leading junk trimmed. */
+export function normalizeUrlLike(v: string): string {
+  const decoded = v
+    .replace(/&#x([0-9a-f]{1,6});?/gi, (_m, h: string) => { const n = parseInt(h, 16); return n > 0 && n < 0x110000 ? String.fromCodePoint(n) : ""; })
+    .replace(/&#(\d{1,7});?/g, (_m, d: string) => { const n = Number(d); return n > 0 && n < 0x110000 ? String.fromCodePoint(n) : ""; })
+    .replace(/&([a-z]{2,8});/gi, (m, n: string) => NAMED_ENT[n.toLowerCase()] ?? m);
+  // browsers drop tab/CR/LF anywhere in a URL and trim leading control characters and spaces
+  return decoded.replace(/[\t\n\r]/g, "").replace(/^[\u0000-\u0020\u007f-\u009f\u200b-\u200f\u2028\u2029\ufeff]+/, "");
+}
+/** True for a value that would run code / load local data when used as a link or image target. */
+export const isDangerousScheme = (v: string): boolean => /^(?:javascript|vbscript|data|file|blob):/i.test(normalizeUrlLike(v));
 /** Markdown: strip HTML + dangerous link targets. Keeps newlines. */
 export function sanitizeMarkdown(s: string): string {
   let out = stripHtml(s.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ""));
+  // inline links/images: judge the target the way a browser would see it (entity-encoded or tab-split schemes included)
+  out = out.replace(/\]\(([^)\n]*)\)/g, (m, dest: string) => (isDangerousScheme(dest) ? "](#)" : m));
+  out = out.replace(/^(\s*\[[^\]]+\]:)(.*)$/gm, (m, head: string, dest: string) => (isDangerousScheme(dest) ? "" : m));
   out = out.replace(/\]\(\s*(?:javascript|data|vbscript|file):[^)]*\)/gi, "](#)");
   out = out.replace(/^\s*\[[^\]]+\]:\s*(?:javascript|data|vbscript|file):.*$/gim, "");
   out = out.replace(/<\s*(?:javascript|data|vbscript):[^>]*>/gi, "");

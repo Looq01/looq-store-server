@@ -79,26 +79,55 @@ export function serialize<T>(key: string, fn: () => Promise<T>): Promise<T> {
   return next;
 }
 
-/** Block loopback/private/link-local hosts (SSRF guard for user-supplied URLs). */
+const PRIVATE_NAME_SUFFIXES = [".localhost", ".local", ".internal", ".lan", ".home", ".home.arpa", ".corp", ".intranet", ".private", ".arpa"];
+const REBINDING_DNS = /(^|\.)(nip\.io|sslip\.io|xip\.io|localtest\.me|lvh\.me|traefik\.me)$/;
+
+function privateV4(a: number, b: number, c: number): boolean {
+  return a === 0 || a === 10 || a === 127 || a >= 224
+    || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31)
+    || (a === 192 && b === 0 && (c === 0 || c === 2)) || (a === 192 && b === 168) || (a === 192 && b === 88 && c === 99)
+    || (a === 198 && (b === 18 || b === 19)) || (a === 198 && b === 51 && c === 100) || (a === 203 && b === 0 && c === 113);
+}
+/** "a:b::c:1.2.3.4" -> 8 groups, or null when it isn't a valid IPv6 literal. */
+function parseV6(h: string): number[] | null {
+  let s = h.split("%")[0];
+  const v4 = /(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(s);
+  if (v4) {
+    const o = v4.slice(1, 5).map(Number);
+    if (o.some((n) => n > 255)) return null;
+    s = s.slice(0, v4.index) + ((o[0] << 8) | o[1]).toString(16) + ":" + ((o[2] << 8) | o[3]).toString(16);
+  }
+  const halves = s.split("::");
+  if (halves.length > 2) return null;
+  const grp = (x: string) => (x === "" ? [] : x.split(":"));
+  const head = grp(halves[0]), tail = halves.length === 2 ? grp(halves[1]) : [];
+  const fill = halves.length === 2 ? 8 - head.length - tail.length : 0;
+  if (fill < 0 || (halves.length === 1 && head.length !== 8) || (halves.length === 2 && fill < 1)) return null;
+  const all = [...head, ...Array(fill).fill("0"), ...tail];
+  if (all.length !== 8 || all.some((g) => !/^[0-9a-f]{1,4}$/i.test(g))) return null;
+  return all.map((g) => parseInt(g, 16));
+}
+function privateV6(h: string): boolean {
+  const g = parseV6(h);
+  if (!g) return true; // unparseable: refuse
+  const v4 = (hi: number, lo: number) => privateV4(hi >> 8, hi & 255, lo >> 8);
+  if (g.every((x) => x === 0) || (g.slice(0, 7).every((x) => x === 0) && g[7] === 1)) return true; // :: and ::1
+  if ((g[0] & 0xffc0) === 0xfe80 || (g[0] & 0xfe00) === 0xfc00 || (g[0] & 0xff00) === 0xff00) return true; // link-local, unique-local, multicast
+  if (g.slice(0, 5).every((x) => x === 0) && (g[5] === 0xffff || g[5] === 0)) return v4(g[6], g[7]) || g[5] === 0; // ::ffff:a.b.c.d (mapped) and ::a.b.c.d (compatible)
+  if (g[0] === 0x64 && g[1] === 0xff9b) return true; // NAT64: can reach private v4 through a gateway
+  if (g[0] === 0x2002) return v4(g[1], g[2]); // 6to4 embeds a v4 address
+  if (g[0] === 0x2001 && (g[1] === 0 || g[1] === 0xdb8)) return true; // Teredo, documentation
+  return false;
+}
+
+/** Block loopback/private/link-local/reserved hosts (SSRF guard for user-supplied URLs). Takes a URL hostname or a bare IP. */
 export function isPrivateHost(hostname: string): boolean {
-  const h = hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  if (!h || h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal") || h.endsWith(".lan") || h.endsWith(".home.arpa")) return true;
-  if (h.includes(":")) { // IPv6
-    if (h === "::1" || h === "::" || h.startsWith("fe80") || h.startsWith("fc") || h.startsWith("fd")) return true;
-    const m = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(h);
-    return m ? isPrivateHost(m[1]) : false;
-  }
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  if (!h || h === "localhost" || h === "metadata" || PRIVATE_NAME_SUFFIXES.some((x) => h.endsWith(x)) || REBINDING_DNS.test(h)) return true;
+  if (h.includes(":")) return privateV6(h); // IPv6 (URL() writes IPv4-mapped addresses in hex: ::ffff:7f00:1)
   const m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(h);
-  if (m) {
-    const [a, b] = [Number(m[1]), Number(m[2])];
-    if (a === 10 || a === 127 || a === 0 || a >= 224) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true;
-    return false;
-  }
-  if (/^\d+$/.test(h) || /^0x[0-9a-f]+$/i.test(h)) return true; // decimal/hex IP tricks
+  if (m) return m.slice(1, 5).some((n) => Number(n) > 255) || privateV4(Number(m[1]), Number(m[2]), Number(m[3]));
+  if (/^\d+$/.test(h) || /^0x[0-9a-f]+$/i.test(h) || /^[0-9.]+$/.test(h)) return true; // decimal/hex/short IPv4 tricks
   return !h.includes("."); // bare hostnames
 }
 

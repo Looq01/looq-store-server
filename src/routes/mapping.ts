@@ -18,6 +18,8 @@ import { parseSheetUrl, serviceAccountEmail } from "../sources/gsheet.js";
 import { assertPublicHttpsUrl, bodyZ, isPrivateHost, type SourceKind } from "../sources/types.js";
 import { updateTenant, type SourceConfig } from "../tenancy/tenants.js";
 import { background } from "../services.js";
+import { requireFullAdmin } from "../auth/guard.js";
+import { escapeLike } from "../commerce/util.js";
 
 const MAX_IMPORT = 5 * 1024 * 1024;
 
@@ -164,6 +166,7 @@ export function register(r: Router): void {
   }, { access: "admin" });
 
   r.put("/api/admin/source/config", async (c) => {
+    await requireFullAdmin(c); // repoints where the store's data comes from (and where the server fetches): owners only, not staff
     const b = await bodyZ(c, SourceConfigBody);
     const prev = c.tenant.config.source;
     const next: SourceConfig = { kind: b.kind as SourceKind };
@@ -172,6 +175,9 @@ export function register(r: Router): void {
     if (b.kind === "gsheet") {
       const p = b.sheetUrl ? parseSheetUrl(b.sheetUrl) : null;
       if (!p || !/^https:\/\/docs\.google\.com\/spreadsheets\//i.test(b.sheetUrl ?? "")) throw new HttpError(422, "bad_sheet_url", "Paste the full link of your Google Sheet (docs.google.com/spreadsheets/d/…).");
+      // the platform's Google account can read every sheet shared with it: a sheet may belong to ONE store only (otherwise a tenant that learns another's sheet id could read it and write order rows into it)
+      const taken = await c.svc.db.first("SELECT id FROM tenants WHERE id <> ? AND config_json LIKE ? ESCAPE '\\'", c.tenant.id, `%${escapeLike(p.spreadsheetId)}%`);
+      if (taken) throw new HttpError(409, "sheet_in_use", "That Google Sheet is already connected to another store.");
       next.sheetUrl = b.sheetUrl; next.spreadsheetId = p.spreadsheetId;
       identity += `:${p.spreadsheetId}`;
     } else if (b.kind === "csv" || b.kind === "excel") {

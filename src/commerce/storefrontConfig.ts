@@ -8,7 +8,7 @@ import { getDoc, putDoc } from "../storage/docs.js";
 import { appBase } from "../auth/users.js";
 import { parseCsv } from "../catalog/csv.js";
 import { ownSecretsConfigured } from "./ownPaymentStore.js";
-import { contrastOnWhite, darkenForWhiteText, deepMerge, isCssColour, isHttpsUrl, isLinkTarget, isPlain, isSafeDataImage, MIN_ACCENT_CONTRAST, normHex, plain, sanitizeMarkdown } from "./util.js";
+import { contrastOnWhite, darkenForWhiteText, deepMerge, isCssColour, isDangerousScheme, isHttpsUrl, isLinkTarget, isPlain, isSafeDataImage, MIN_ACCENT_CONTRAST, normHex, plain, sanitizeMarkdown } from "./util.js";
 
 export const STOREFRONT_DOC = "storefront:config";
 export const MAX_PAGE_CHARS = 20_000;
@@ -34,7 +34,7 @@ const MAX_PROPS_BYTES = 20_000;
 function cleanProps(v: unknown, path: (string | number)[], ctx: z.RefinementCtx, depth = 0): unknown {
   if (depth > 6) { ctx.addIssue({ code: "custom", path, message: "Too deeply nested" }); return null; }
   if (typeof v === "string") {
-    if (/^[\s\u0000-\u001f]*(javascript|vbscript|data|file|blob):/i.test(v)) { ctx.addIssue({ code: "custom", path, message: "This link/value type isn't allowed" }); return ""; }
+    if (isDangerousScheme(v)) { ctx.addIssue({ code: "custom", path, message: "This link/value type isn't allowed" }); return ""; }
     return plain(v).slice(0, 4000);
   }
   if (typeof v === "number") return Number.isFinite(v) ? v : 0;

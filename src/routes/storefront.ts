@@ -5,6 +5,7 @@ import type { Ctx, Router } from "../http/router.js";
 import { HttpError, notFound } from "../http/errors.js";
 import { cachedJson, json, noContent, redirect, text } from "../http/respond.js";
 import { randomId } from "../crypto/index.js";
+import { requireFullAdmin } from "../auth/guard.js";
 import { getCatalog } from "../catalog/service.js";
 import { bodyZ, parseZ } from "../sources/types.js";
 import { configFromCsv, getStorefront, pageValues, pageView, saveStorefront } from "../commerce/storefrontConfig.js";
@@ -100,7 +101,8 @@ export function register(r: Router): void {
 
   /* ------------------------------ ads: admin ------------------------------ */
   r.get("/api/admin/ads", async (c) => ok(await getAdsConfig(c.svc, c.tenant.id)), { access: "admin" });
-  r.put("/api/admin/ads", async (c) => ok(await saveAdsConfig(c.svc, c.tenant.id, await c.body(z.any(), 64 * 1024))), { access: "admin", maxBody: 64 * 1024, rate: { limit: 60, windowSec: 60, name: "admin-ads" } });
+  // ad config can load third-party scripts into the storefront: owners only, not staff
+  r.put("/api/admin/ads", async (c) => { await requireFullAdmin(c); return ok(await saveAdsConfig(c.svc, c.tenant.id, await c.body(z.any(), 64 * 1024))); }, { access: "admin", maxBody: 64 * 1024, rate: { limit: 60, windowSec: 60, name: "admin-ads" } });
 
   r.get("/api/admin/ads/creatives", async (c) => ok({ items: await withStats(c.svc, c.tenant.id, await loadCreatives(c.svc, c.tenant.id)) }), { access: "admin" });
   r.post("/api/admin/ads/creatives", async (c) => {

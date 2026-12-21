@@ -21,7 +21,7 @@ const { adminModelOutputSchema } = await dist("contract/assistant.schemas.js");
 const db = new NodeSqlite(":memory:");
 db.migrate(resolve(root, "migrations"));
 const svc = {
-  env: { NODE_ENV: "development", ADMIN_KEY: "test-admin-key-123", SESSION_SECRET: "s".repeat(48), ALLOW_TENANT_HEADER: "true", STOREFRONT_URL: "http://{slug}.shop.test" },
+  env: { NODE_ENV: "development", TRUST_PROXY: "true", ADMIN_KEY: "test-admin-key-123", SESSION_SECRET: "s".repeat(48), ALLOW_TENANT_HEADER: "true", STOREFRONT_URL: "http://{slug}.shop.test" },
   db, kv: new MemoryKv(), waitUntil: (p) => void p.catch(() => {}),
 };
 const realLog = console.log; const realErr = console.error;

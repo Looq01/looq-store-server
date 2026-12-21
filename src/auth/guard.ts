@@ -5,6 +5,7 @@ import type { Ctx, Principal } from "../http/router.js";
 import { getDoc, putDoc } from "../storage/docs.js";
 import { decryptString, encryptString } from "../crypto/index.js";
 import { forbidden, unavailable } from "../http/errors.js";
+import { MIN_SECRET_LENGTH } from "../env.js";
 
 const DOC_KEY = "auth:config";
 
@@ -18,9 +19,9 @@ interface StoredAuth {
 /** Key that encrypts stored credentials. Fails closed in production when unset. */
 export function secretKey(svc: Services): string {
   const s = svc.env.SESSION_SECRET;
-  if (s) return s;
-  if (svc.env.NODE_ENV === "development") return "looq-dev-insecure-session-secret";
-  throw unavailable("misconfigured", "The server is missing SESSION_SECRET");
+  if (svc.env.NODE_ENV === "development") return s || "looq-dev-insecure-session-secret";
+  if (s && s.length >= MIN_SECRET_LENGTH) return s;
+  throw unavailable("misconfigured", s ? `SESSION_SECRET is too short (use at least ${MIN_SECRET_LENGTH} random characters)` : "The server is missing SESSION_SECRET");
 }
 
 async function load(svc: Services, tenant: Tenant): Promise<StoredAuth> {

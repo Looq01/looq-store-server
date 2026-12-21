@@ -18,6 +18,7 @@ import { mirrorOrder } from "../sources/index.js";
 import { serialize } from "../sources/types.js";
 import { sha256Hex } from "../crypto/index.js";
 import { appBase } from "../auth/users.js";
+import { originAllowed } from "../http/cors.js";
 import { MAX_CART_LINES, MAX_QTY_PER_LINE, priceCart } from "./cart.js";
 import { isUnique, nextNumber } from "./checkout.js";
 import { createOwnRazorpayOrder, createOwnStripeSession, type GatewayOrder } from "./ownPayment.js";
@@ -161,7 +162,8 @@ function returnUrl(svc: Services, tenant: Tenant, candidate: string | undefined,
   const base = appBase(svc, tenant, "storefront", svc.env.BASE_DOMAIN ? `https://${tenant.slug}.${svc.env.BASE_DOMAIN}` : requestOrigin);
   const allowed = new Set<string>();
   try { allowed.add(new URL(base).origin); } catch { /* no base */ }
-  if (origin) { try { const u = new URL(origin); if (u.protocol === "https:" || u.hostname === "localhost") allowed.add(u.origin); } catch { /* ignore */ } }
+  // the Origin header is client-controlled: it is only honoured when it is one of the configured CORS origins (the store's own front ends)
+  if (origin && originAllowed(svc.env, origin)) { try { const u = new URL(origin); if (u.protocol === "https:" || u.hostname === "localhost") allowed.add(u.origin); } catch { /* ignore */ } }
   if (candidate) { try { const u = new URL(candidate); if (allowed.has(u.origin) && (u.protocol === "https:" || u.hostname === "localhost") && !u.username) return u.toString(); } catch { /* fall through */ } }
   return `${base || requestOrigin}${fallbackPath}`;
 }

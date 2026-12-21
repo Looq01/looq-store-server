@@ -3,7 +3,8 @@ import { Router, Ctx, rateLimit, type RouteOpts } from "./http/router.js";
 import { HttpError, forbidden, notFound } from "./http/errors.js";
 import { errorResponse, json } from "./http/respond.js";
 import { resolveTenant } from "./tenancy/tenants.js";
-import { isTrue, listOf } from "./env.js";
+import { isTrue } from "./env.js";
+import { originAllowed as corsAllowed } from "./http/cors.js";
 import { safeEqual, randomToken } from "./crypto/index.js";
 
 import { register as health } from "./routes/health.js";
@@ -28,11 +29,14 @@ const router = buildRouter();
 const ALLOW_HEADERS = "Content-Type, Authorization, X-CSRF-Token, X-Cart-Id, X-Order-Token, X-Auth-Mode, X-Admin-Key, X-Tenant, Idempotency-Key, If-None-Match, X-Relay-Key, X-MCP-Key, X-Actor";
 const EXPOSE_HEADERS = "ETag, Retry-After, Content-Disposition, X-Request-Id";
 
-function originAllowed(svc: Services, origin: string): boolean {
-  const list = listOf(svc.env.CORS_ORIGINS);
-  if (list.length) return list.includes(origin);
-  // no allowlist configured: dev convenience, localhost only
-  return /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
+const originAllowed = (svc: Services, origin: string): boolean => corsAllowed(svc.env, origin);
+/** Responses that carry (or may carry) per-user data must never be stored by a shared cache or the browser. */
+function mustNotCache(req: Request, res: Response, c?: Ctx): boolean {
+  if (res.headers.has("cache-control") || res.status === 304) return false;
+  if (!c) return true;
+  if (res.status >= 400) return true;
+  const access = c.opts.access ?? "public";
+  return access !== "public" || !["GET", "HEAD"].includes(req.method) || res.headers.has("set-cookie") || c.setHeaders.length > 0;
 }
 
 function decorate(svc: Services, req: Request, res: Response, c?: Ctx, requestId = ""): Response {
@@ -40,19 +44,21 @@ function decorate(svc: Services, req: Request, res: Response, c?: Ctx, requestId
   const prod = svc.env.NODE_ENV !== "development";
   h.set("x-content-type-options", "nosniff");
   h.set("referrer-policy", "no-referrer");
+  h.set("x-frame-options", "DENY");
   h.set("permissions-policy", "camera=(), microphone=(), geolocation=()");
   h.set("cross-origin-resource-policy", "cross-origin");
   if (!h.has("content-security-policy")) h.set("content-security-policy", "default-src 'none'; frame-ancestors 'none'");
   if (prod) h.set("strict-transport-security", "max-age=31536000; includeSubDomains");
   h.set("x-request-id", requestId);
+  if (!/(^|,)\s*origin\s*(,|$)/i.test(h.get("vary") ?? "")) h.append("vary", "Origin"); // the answer depends on the Origin header (CORS): caches must key on it
   const origin = req.headers.get("origin");
   if (origin && originAllowed(svc, origin)) {
     h.set("access-control-allow-origin", origin);
     h.set("access-control-allow-credentials", "true");
     h.set("access-control-expose-headers", EXPOSE_HEADERS);
-    h.append("vary", "Origin");
   }
   if (c) for (const [k, v] of c.setHeaders) h.append(k, v);
+  if (mustNotCache(req, res, c)) { h.set("cache-control", "no-store"); h.set("pragma", "no-cache"); }
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h });
 }
 
@@ -61,13 +67,12 @@ export async function handle(req: Request, svc: Services): Promise<Response> {
   const url = new URL(req.url);
   if (req.method === "OPTIONS") {
     const origin = req.headers.get("origin");
-    const h: Record<string, string> = { "access-control-max-age": "600" };
+    const h: Record<string, string> = { "access-control-max-age": "600", vary: "Origin, Access-Control-Request-Method, Access-Control-Request-Headers" };
     if (origin && originAllowed(svc, origin)) {
       h["access-control-allow-origin"] = origin;
       h["access-control-allow-credentials"] = "true";
       h["access-control-allow-methods"] = "GET, POST, PUT, PATCH, DELETE, OPTIONS";
       h["access-control-allow-headers"] = ALLOW_HEADERS;
-      h["vary"] = "Origin";
     }
     return new Response(null, { status: 204, headers: h });
   }
