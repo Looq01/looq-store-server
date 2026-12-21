@@ -125,8 +125,8 @@ export function register(r: Router): void {
     }
     if (row.locked_until > now) throw lockedError(row.locked_until - now);
     if (!good) {
-      await c.svc.db.run("UPDATE users SET failed_logins = failed_logins + 1 WHERE tenant_id = ? AND id = ?", c.tenant.id, row.id);
-      const f = await c.svc.db.first<{ failed_logins: number }>("SELECT failed_logins FROM users WHERE tenant_id = ? AND id = ?", c.tenant.id, row.id);
+      // one atomic statement: concurrent wrong guesses can't read the same count and slip under the lock threshold
+      const f = await c.svc.db.first<{ failed_logins: number }>("UPDATE users SET failed_logins = failed_logins + 1 WHERE tenant_id = ? AND id = ? RETURNING failed_logins", c.tenant.id, row.id);
       if ((f?.failed_logins ?? 0) >= LOCK_AFTER) {
         await c.svc.db.run("UPDATE users SET failed_logins = 0, locked_until = ? WHERE tenant_id = ? AND id = ?", now + LOCK_SECONDS, c.tenant.id, row.id);
         throw lockedError(LOCK_SECONDS);
