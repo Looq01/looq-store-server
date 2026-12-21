@@ -72,6 +72,8 @@ export interface Env {
   RAZORPAY_WEBHOOK_SECRET?: string;
   /** Per-tenant daily cap for LLM calls (default 500 shopper, half for admin). */
   AI_DAILY_LIMIT?: string;
+  /** "true" keeps the mock card gateway available in production (demos only). */
+  ALLOW_MOCK_PAYMENTS?: string;
   NODE_ENV?: string;
 }
 

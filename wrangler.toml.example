@@ -1,0 +1,31 @@
+# Example only. Copy to wrangler.toml and fill in your own ids. Nothing here deploys by itself.
+name = "looq-store-server"
+main = "dist/entry/worker.js"
+compatibility_date = "2025-01-01"
+compatibility_flags = ["nodejs_compat"]
+
+[build]
+command = "npm run build"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "looq-store"
+database_id = ""            # wrangler d1 create looq-store
+migrations_dir = "migrations"
+
+[[kv_namespaces]]
+binding = "KV"
+id = ""                     # wrangler kv namespace create KV
+
+[triggers]
+crons = ["*/10 * * * *"]    # Telegram daily summaries
+
+[vars]
+NODE_ENV = "production"
+BASE_DOMAIN = ""
+CORS_ORIGINS = ""
+PUBLIC_API_URL = ""
+# Secrets (never put these in this file):
+#   wrangler secret put SESSION_SECRET
+#   wrangler secret put ADMIN_KEY
+#   wrangler secret put TELEGRAM_BOT_TOKEN ...

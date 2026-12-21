@@ -325,6 +325,8 @@ export function paymentMethodsFor(svc: Services, tenant: Tenant): PaymentMethod[
   const has = !!(svc.env.RAZORPAY_KEY_ID && svc.env.RAZORPAY_KEY_SECRET);
   const set = new Set<PaymentMethod>(tenant.config.paymentMethods.filter((m) => m !== "razorpay"));
   if (has) set.add("razorpay");
+  // The mock card gateway is a demo tool: never offered in production.
+  if (svc.env.NODE_ENV === "production" && svc.env.ALLOW_MOCK_PAYMENTS !== "true") set.delete("mock");
   return [...set];
 }
 
