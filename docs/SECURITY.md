@@ -88,3 +88,12 @@ Regression tests for everything below: `tests/security.test.mjs` (part of `npm t
 11. Keep `MAILER` configured with SPF/DKIM on the sending domain.
 12. Back up the database; restrict who can write to it.
 13. Run `npm run build && npm test` in CI; review `configProblems()` warnings at startup.
+
+## Admin audit pass (admin side)
+
+- Staff can no longer change `orderModes` (UPI id / payment link / gateway keys / chat numbers) through `PUT /api/admin/storefront` or the storefront import, nor create/edit/delete ad creatives; those are owner-only like the payment provider and ad config.
+- Logo/favicon SVG screening is stricter (handlers after `/` or quotes, entity-obfuscated schemes, external `href`/`url()`/`@import`, `<a>`/`<use>`/`<image>`/animation elements).
+- Admin actions (user create/role/disable, auth config, tenant settings, source config, payment provider, MCP keys, storefront/ads saves, logout-all) are written to `integration_audit` with channel `admin` (never secrets; secret fields are recorded as kept/set/removed). There is still no UI or shipping for this log.
+- Expired sessions are now purged opportunistically on login.
+- Relay webhook: an invalid URL no longer deletes the existing working relay webhook.
+- Still open: no MFA, no per-account session list, `ADMIN_KEY` failed attempts only hit the per-IP limiter.

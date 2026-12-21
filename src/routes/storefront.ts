@@ -6,6 +6,7 @@ import { HttpError, notFound } from "../http/errors.js";
 import { cachedJson, json, noContent, redirect, text } from "../http/respond.js";
 import { randomId } from "../crypto/index.js";
 import { requireFullAdmin } from "../auth/guard.js";
+import { audit } from "../integrations/store.js";
 import { getCatalog } from "../catalog/service.js";
 import { bodyZ, parseZ } from "../sources/types.js";
 import { configFromCsv, getStorefront, pageValues, pageView, saveStorefront } from "../commerce/storefrontConfig.js";
@@ -15,6 +16,15 @@ const NO_STORE = { "cache-control": "no-store" };
 const ok = (data: unknown, status = 200) => json(data, status, NO_STORE);
 const PLACEMENTS = Object.keys(AD_PLACEMENT_LABELS) as [AdPlacementId, ...AdPlacementId[]];
 const MAX_IMPORT = 200 * 1024;
+
+/** Where customers pay / chat is owner-only: a staff account must not be able to point payments at its own UPI id or payment link. */
+async function guardOrderModes(c: Ctx, patch: unknown): Promise<void> {
+  if (patch && typeof patch === "object" && !Array.isArray(patch) && "orderModes" in patch) await requireFullAdmin(c);
+}
+async function auditAdmin(c: Ctx, action: string, detail?: Record<string, unknown>): Promise<void> {
+  const p = await c.requireAdmin();
+  await audit(c.svc, c.tenant.id, p.via === "key" ? "admin-key" : `user:${p.user.id}`, "admin", action, detail);
+}
 
 export function register(r: Router): void {
   /* ------------------------------ storefront config ------------------------------ */
@@ -34,7 +44,10 @@ export function register(r: Router): void {
   r.get("/api/admin/storefront", async (c) => ok(await getStorefront(c.svc, c.tenant)), { access: "admin" });
   r.put("/api/admin/storefront", async (c) => {
     const raw = await c.body(z.any(), 400 * 1024);
-    return ok(await saveStorefront(c.svc, c.tenant, raw));
+    await guardOrderModes(c, raw);
+    const saved = await saveStorefront(c.svc, c.tenant, raw);
+    await auditAdmin(c, "storefront_saved", { orderModes: !!raw && typeof raw === "object" && "orderModes" in raw });
+    return ok(saved);
   }, { access: "admin", maxBody: 400 * 1024, rate: { limit: 60, windowSec: 60, name: "admin-storefront" } });
 
   r.post("/api/admin/storefront/import", async (c) => {
@@ -46,7 +59,9 @@ export function register(r: Router): void {
     let patch: unknown, ignored: string[] = [];
     if (ext === "json") { try { patch = JSON.parse(body); } catch { throw new HttpError(400, "invalid_json", "The file is not valid JSON."); } }
     else ({ patch, ignored } = configFromCsv(body));
+    await guardOrderModes(c, patch);
     const config = await saveStorefront(c.svc, c.tenant, patch);
+    await auditAdmin(c, "storefront_imported");
     return ok({ config, ignored });
   }, { access: "admin", maxBody: MAX_IMPORT, rate: { limit: 20, windowSec: 60, name: "admin-storefront-import" } });
 
@@ -102,10 +117,11 @@ export function register(r: Router): void {
   /* ------------------------------ ads: admin ------------------------------ */
   r.get("/api/admin/ads", async (c) => ok(await getAdsConfig(c.svc, c.tenant.id)), { access: "admin" });
   // ad config can load third-party scripts into the storefront: owners only, not staff
-  r.put("/api/admin/ads", async (c) => { await requireFullAdmin(c); return ok(await saveAdsConfig(c.svc, c.tenant.id, await c.body(z.any(), 64 * 1024))); }, { access: "admin", maxBody: 64 * 1024, rate: { limit: 60, windowSec: 60, name: "admin-ads" } });
+  r.put("/api/admin/ads", async (c) => { await requireFullAdmin(c); const saved = await saveAdsConfig(c.svc, c.tenant.id, await c.body(z.any(), 64 * 1024)); await auditAdmin(c, "ads_config_saved"); return ok(saved); }, { access: "admin", maxBody: 64 * 1024, rate: { limit: 60, windowSec: 60, name: "admin-ads" } });
 
   r.get("/api/admin/ads/creatives", async (c) => ok({ items: await withStats(c.svc, c.tenant.id, await loadCreatives(c.svc, c.tenant.id)) }), { access: "admin" });
   r.post("/api/admin/ads/creatives", async (c) => {
+    await requireFullAdmin(c); // creatives carry click-through links shown to shoppers
     const body = parseCreative(await c.body(z.any(), 16 * 1024));
     const list = await loadCreatives(c.svc, c.tenant.id);
     if (list.length >= MAX_CREATIVES) throw new HttpError(409, "too_many_creatives", `At most ${MAX_CREATIVES} creatives`);
@@ -114,6 +130,7 @@ export function register(r: Router): void {
     return ok({ ...creative, impressions: 0, clicks: 0 }, 201);
   }, { access: "admin", maxBody: 16 * 1024, rate: { limit: 60, windowSec: 60, name: "admin-ads" } });
   r.put("/api/admin/ads/creatives/:id", async (c) => {
+    await requireFullAdmin(c); // creatives carry click-through links shown to shoppers
     const body = parseCreative(await c.body(z.any(), 16 * 1024));
     const list = await loadCreatives(c.svc, c.tenant.id);
     const i = list.findIndex((a) => a.id === c.params.id);
@@ -123,6 +140,7 @@ export function register(r: Router): void {
     return ok((await withStats(c.svc, c.tenant.id, [list[i]]))[0]);
   }, { access: "admin", maxBody: 16 * 1024, rate: { limit: 60, windowSec: 60, name: "admin-ads" } });
   r.del("/api/admin/ads/creatives/:id", async (c) => {
+    await requireFullAdmin(c); // creatives carry click-through links shown to shoppers
     const list = await loadCreatives(c.svc, c.tenant.id);
     if (!list.some((a) => a.id === c.params.id)) throw notFound("ad_not_found", "No such creative");
     await saveCreatives(c.svc, c.tenant.id, list.filter((a) => a.id !== c.params.id));

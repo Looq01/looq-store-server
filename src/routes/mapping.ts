@@ -19,6 +19,7 @@ import { assertPublicHttpsUrl, bodyZ, isPrivateHost, type SourceKind } from "../
 import { updateTenant, type SourceConfig } from "../tenancy/tenants.js";
 import { background } from "../services.js";
 import { requireFullAdmin } from "../auth/guard.js";
+import { audit } from "../integrations/store.js";
 import { escapeLike } from "../commerce/util.js";
 
 const MAX_IMPORT = 5 * 1024 * 1024;
@@ -166,7 +167,7 @@ export function register(r: Router): void {
   }, { access: "admin" });
 
   r.put("/api/admin/source/config", async (c) => {
-    await requireFullAdmin(c); // repoints where the store's data comes from (and where the server fetches): owners only, not staff
+    const me = await requireFullAdmin(c); // repoints where the store's data comes from (and where the server fetches): owners only, not staff
     const b = await bodyZ(c, SourceConfigBody);
     const prev = c.tenant.config.source;
     const next: SourceConfig = { kind: b.kind as SourceKind };
@@ -194,6 +195,7 @@ export function register(r: Router): void {
     c.tenant = t;
     if (prevId !== identity) await delDoc(c.svc, t.id, "mapping:current"); // different data: the old column map no longer applies
     resetCatalog(t.id);
+    await audit(c.svc, t.id, me.via === "key" ? "admin-key" : `user:${me.user.id}`, "admin", "source_config_saved", { kind: next.kind });
     const email = await serviceAccountEmail(c.svc, t);
     return json({ ...publicConfig(next), serviceAccountEmail: email ?? undefined });
   }, { access: "admin" });

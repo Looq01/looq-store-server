@@ -12,6 +12,7 @@ import { setSponsored } from "../commerce/ads.js";
 import { MAX_SSE_PER_TENANT, connectionCount, subscribe } from "../commerce/events.js";
 import { clampInt } from "../commerce/util.js";
 import { bodyZ, parseZ } from "../sources/types.js";
+import { audit } from "../integrations/store.js";
 
 const NO_STORE = { "cache-control": "no-store" };
 const ok = (data: unknown, status = 200) => json(data, status, NO_STORE);
@@ -61,7 +62,11 @@ export function register(r: Router): void {
   r.get("/api/admin/payments/provider", async (c) => { await requireOwner(c); return ok(await getProviderView(c.svc, c.tenant)); }, { access: "admin" });
   r.put("/api/admin/payments/provider", async (c) => {
     await requireOwner(c);
-    return ok(await saveProvider(c.svc, c.tenant, await c.body(z.any(), 4 * 1024)));
+    const raw = await c.body(z.any(), 4 * 1024);
+    const view = await saveProvider(c.svc, c.tenant, raw);
+    // never log the secrets themselves, only which fields were touched
+    await audit(c.svc, c.tenant.id, await actorOf(c), "admin", "payment_provider_saved", { provider: view.provider, secretKey: raw?.secretKey === undefined ? "kept" : raw.secretKey === "" ? "removed" : "set", webhookSecret: raw?.webhookSecret === undefined ? "kept" : raw.webhookSecret === "" ? "removed" : "set" });
+    return ok(view);
   }, { access: "admin", maxBody: 4 * 1024, rate: { limit: 30, windowSec: 60, name: "admin-payment-provider" } });
 
   /* ------------------------------ stock ------------------------------ */

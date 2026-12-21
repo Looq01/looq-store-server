@@ -10,6 +10,7 @@ import { getAuthConfig, isGoogleConfigured, requireFullAdmin, saveAuthConfig } f
 import { revokeAllSessions } from "../auth/session.js";
 import { cleanText, emailSchema, nameSchema, passwordSchema, roleSchema } from "../auth/validate.js";
 import { adminUser, appBase, createUser, linkOrigin, findUserById, issueToken, type UserRow } from "../auth/users.js";
+import { audit } from "../integrations/store.js";
 import { verifyEmailMail } from "../mail/templates.js";
 import { sendMail } from "../mail/index.js";
 import { clearTenantCache, createTenant, normalizeSlug, slugAvailable, suggestSlug, updateTenant, type Tenant } from "../tenancy/tenants.js";
@@ -22,6 +23,7 @@ function tenantAdminView(t: Tenant) {
   return { name: t.name, aiEnabled: t.config.aiEnabled, aiCanCompletePayment: t.config.aiCanCompletePayment === true && t.config.hostedMedusa === true, mcpEnabled: t.config.mcpEnabled, backend: backendOf(t) };
 }
 
+const actorId = (p: { via: string; user: { id: string } }) => (p.via === "key" ? "admin-key" : `user:${p.user.id}`);
 const tpl = (v: string | undefined, slug: string) => (v ? v.replace(/\{slug\}/g, slug).replace(/\/+$/, "") : "");
 
 export function register(r: Router): void {
@@ -55,7 +57,7 @@ export function register(r: Router): void {
   /* ---------------- auth settings ---------------- */
   r.get("/api/admin/auth", async (c) => { await requireFullAdmin(c); return ok(await getAuthConfig(c.svc, c.tenant)); }, { access: "admin" });
   r.put("/api/admin/auth", async (c) => {
-    await requireFullAdmin(c);
+    const me = await requireFullAdmin(c);
     const body = await c.body(z.object({
       allowSignups: z.boolean().optional(),
       requireEmailVerification: z.boolean().optional(),
@@ -76,6 +78,7 @@ export function register(r: Router): void {
       await saveAuthConfig(c.svc, c.tenant, { google: { enabled: false } });
       throw new HttpError(422, "google_incomplete", "Google sign-in needs both a client id and a client secret");
     }
+    await audit(c.svc, c.tenant.id, actorId(me), "admin", "auth_config_saved", { google: body.google ? { enabled: body.google.enabled, secret: body.google.clientSecret === undefined ? "kept" : body.google.clientSecret === null || body.google.clientSecret === "" ? "removed" : "set" } : undefined, allowSignups: body.allowSignups, requireEmailVerification: body.requireEmailVerification });
     return ok(next);
   }, { access: "admin", rate: { limit: 30, windowSec: 60, name: "admin-auth-config" } });
 
@@ -94,10 +97,11 @@ export function register(r: Router): void {
   }, { access: "admin" });
 
   r.post("/api/admin/users", async (c) => {
-    await requireFullAdmin(c);
+    const me = await requireFullAdmin(c);
     const body = await c.body(z.object({ name: nameSchema, email: emailSchema, password: passwordSchema, role: roleSchema.default("customer") }));
     const u = await createUser(c.svc, c.tenant.id, { email: body.email, name: body.name, passwordHash: await hashPassword(body.password), role: body.role, verified: true });
     if (!u) throw conflict("email_exists", "An account with this email already exists in this store");
+    await audit(c.svc, c.tenant.id, actorId(me), "admin", "user_created", { userId: u.id, role: u.role });
     return ok({ user: adminUser(u) }, 201);
   }, { access: "admin", rate: { limit: 30, windowSec: 60, name: "admin-users-create" } });
 
@@ -115,15 +119,17 @@ export function register(r: Router): void {
     }
     await c.svc.db.run("UPDATE users SET role = ?, disabled = ? WHERE tenant_id = ? AND id = ?", newRole, newDisabled ? 1 : 0, c.tenant.id, t.id);
     if (newDisabled || newRole !== t.role) await revokeAllSessions(c.svc, c.tenant.id, t.id);
+    await audit(c.svc, c.tenant.id, actorId(me), "admin", "user_updated", { userId: t.id, role: `${t.role}->${newRole}`, disabled: newDisabled });
     return ok({ user: adminUser((await findUserById(c.svc, c.tenant.id, t.id))!) });
   }, { access: "admin", rate: { limit: 60, windowSec: 60, name: "admin-users-patch" } });
 
   /* ---------------- tenant settings ---------------- */
   r.get("/api/admin/tenant", async (c) => { await c.requireAdmin(); return ok(tenantAdminView(c.tenant)); }, { access: "admin" });
   r.put("/api/admin/tenant", async (c) => {
-    await requireFullAdmin(c);
+    const me = await requireFullAdmin(c);
     const body = await c.body(z.object({ name: z.string().max(200).transform(cleanText).pipe(z.string().min(1).max(80)).optional(), aiEnabled: z.boolean().optional() }).passthrough());
     const next = await updateTenant(c.svc, c.tenant, { name: body.name, config: body.aiEnabled === undefined ? undefined : { aiEnabled: body.aiEnabled } });
+    await audit(c.svc, c.tenant.id, actorId(me), "admin", "tenant_updated", { name: body.name !== undefined, aiEnabled: body.aiEnabled });
     return ok(tenantAdminView(next));
   }, { access: "admin", rate: { limit: 30, windowSec: 60, name: "admin-tenant" } });
 

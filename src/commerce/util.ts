@@ -70,6 +70,20 @@ export function isLinkTarget(v: string): boolean {
   if (/^mailto:[^\s<>]+$/i.test(v) || /^tel:[+\d\s()\-]+$/i.test(v)) return true;
   return isHttpUrl(v);
 }
+/**
+ * Conservative SVG screen. A logo is shown via <img> (no script), but a data: URL can also be opened top-level or used in <object>.
+ * Rejects active content, event handlers (also after "/" or a quote, e.g. `<svg/onload=…>`), entity-obfuscated schemes and external references.
+ */
+export function isSafeSvg(svg: string): boolean {
+  if (svg.includes("\0")) return false; // UTF-16 / NUL tricks
+  if (/<\s*(script|foreignObject|iframe|object|embed|animate|set|handler|listener|audio|video|image|a|use)[\s/>]/i.test(svg)) return false;
+  if (/<!ENTITY|<!DOCTYPE|<\?xml-stylesheet|@import|url\s*\(\s*["']?\s*(?!#)/i.test(svg)) return false;
+  if (/[\s/"'`]on[a-z]+\s*=/i.test(svg)) return false;
+  if (/&#|&colon;|&tab;|&newline;/i.test(svg)) return false;
+  if (/(javascript|vbscript|data)\s*:/i.test(svg.replace(/xmlns(:\w+)?\s*=\s*"[^"]*"/gi, ""))) return false;
+  if (/\bhref\s*=\s*["']?\s*(?!#)/i.test(svg)) return false;
+  return true;
+}
 /** data:image/png|svg+xml;base64 only, size limited; SVGs must not carry active content. */
 export function isSafeDataImage(v: string, maxChars = 60_000): boolean {
   if (v.length > maxChars) return false;
@@ -78,7 +92,7 @@ export function isSafeDataImage(v: string, maxChars = 60_000): boolean {
   if (m[1] === "svg+xml") {
     let svg = "";
     try { svg = atob(m[2]); } catch { return false; }
-    if (/<\s*(script|foreignObject|iframe|object|embed)\b|\son[a-z]+\s*=|javascript:|data:text\/html|<!ENTITY/i.test(svg)) return false;
+    if (!isSafeSvg(svg)) return false;
   } else {
     try { if (!atob(m[2].slice(0, 16)).startsWith("\x89PNG")) return false; } catch { return false; }
   }

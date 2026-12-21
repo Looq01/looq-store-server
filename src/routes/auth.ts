@@ -14,6 +14,7 @@ import {
   appBase, appFor, linkOrigin, clearSessionCookies, cookieBase, consumeToken, createUser, findUserByEmail, findUserById, issueToken, nowSec, publicUser,
   setSessionCookies, type UserRow,
 } from "../auth/users.js";
+import { audit } from "../integrations/store.js";
 import { alreadyRegisteredMail, passwordChangedMail, resetPasswordMail, verifyEmailMail } from "../mail/templates.js";
 import { devOutbox, sendMail, type MailMessage } from "../mail/index.js";
 import type { Tenant } from "../tenancy/tenants.js";
@@ -149,6 +150,7 @@ export function register(r: Router): void {
   r.post("/api/auth/logout-all", async (c) => {
     const p = await c.requireUser();
     await revokeAllSessions(c.svc, c.tenant.id, p.user.id);
+    await audit(c.svc, c.tenant.id, `user:${p.user.id}`, "auth", "logout_all");
     clearSessionCookies(c);
     return ok();
   }, { access: "user", rate: { limit: 30, windowSec: 300, name: "auth-logout-all" } });

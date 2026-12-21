@@ -16,6 +16,7 @@ import { cleanData } from "../ai/sanitize.js";
 import { compact, isActive, inStock, runShopperTool, searchCatalogue } from "../ai/tools.js";
 import type { Tenant } from "../tenancy/tenants.js";
 import { requireFullAdmin } from "../auth/guard.js";
+import { audit } from "../integrations/store.js";
 
 const PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const KEYS_DOC = "mcp:keys";
@@ -157,7 +158,7 @@ export function registerMcp(r: Router): void {
     return json({ enabled: c.tenant.config.mcpEnabled === true, keys: doc.keys.map(({ hash: _h, ...k }) => k) });
   }, { access: "admin" });
   r.post("/api/admin/mcp/keys", async (c) => {
-    await requireFullAdmin(c);
+    const me = await requireFullAdmin(c);
     if (c.tenant.config.mcpEnabled !== true) throw forbidden("mcp_disabled", MCP_DISABLED_MESSAGE);
     const b = await c.body(z.object({ label: z.string().trim().max(60).optional() }), 1024);
     const doc = await getDoc<{ keys: KeyRec[] }>(c.svc, c.tenant.id, KEYS_DOC, { keys: [] });
@@ -165,13 +166,15 @@ export function registerMcp(r: Router): void {
     const key = `lmcp_${randomToken(24)}`;
     const rec: KeyRec = { id: randomId("mk"), hash: await hashKey(c.tenant, key), label: cleanData(b.label ?? "MCP key", 60), createdAt: new Date().toISOString() };
     await putDoc(c.svc, c.tenant.id, KEYS_DOC, { keys: [...doc.keys, rec] });
+    await audit(c.svc, c.tenant.id, me.via === "key" ? "admin-key" : `user:${me.user.id}`, "admin", "mcp_key_created", { id: rec.id });
     return json({ id: rec.id, label: rec.label, createdAt: rec.createdAt, key, note: "Copy this key now; it is shown only once." }, 201);
   }, { access: "admin", maxBody: 1024 });
   r.del("/api/admin/mcp/keys/:id", async (c) => {
-    await requireFullAdmin(c);
+    const me = await requireFullAdmin(c);
     const doc = await getDoc<{ keys: KeyRec[] }>(c.svc, c.tenant.id, KEYS_DOC, { keys: [] });
     if (!doc.keys.some((k) => k.id === c.params.id)) throw notFound("key_not_found", "No such key");
     await putDoc(c.svc, c.tenant.id, KEYS_DOC, { keys: doc.keys.filter((k) => k.id !== c.params.id) });
+    await audit(c.svc, c.tenant.id, me.via === "key" ? "admin-key" : `user:${me.user.id}`, "admin", "mcp_key_revoked", { id: c.params.id });
     return noContent();
   }, { access: "admin" });
 }

@@ -152,11 +152,12 @@ export function register(r: Router): void {
   r.put("/api/admin/integrations/relay", async (c) => {
     const actor = await ownerOf(c);
     const { webhookUrl } = await c.body(z.object({ webhookUrl: z.string().max(500).nullable() }).strict());
+    // validate first: a bad URL must not wipe the working relay webhook
+    const chk = webhookUrl ? checkWebhookUrl(webhookUrl) : null;
+    if (chk && !chk.ok) throw new HttpError(422, "invalid_webhook_url", chk.reason);
     await deleteWebhooksByLabel(c.svc, c.tenant.id, "relay");
     let secret: string | undefined;
-    if (webhookUrl) {
-      const chk = checkWebhookUrl(webhookUrl);
-      if (!chk.ok) throw new HttpError(422, "invalid_webhook_url", chk.reason);
+    if (chk?.ok) {
       if ((await listWebhooks(c.svc, c.tenant.id)).length >= MAX_WEBHOOKS) throw new HttpError(409, "too_many_webhooks", `At most ${MAX_WEBHOOKS} webhooks per store`);
       secret = (await createWebhook(c.svc, c.tenant.id, chk.url.toString(), [...WEBHOOK_EVENTS], "relay")).secret;
       await audit(c.svc, c.tenant.id, actor, "relay", "webhook_set", { host: chk.url.hostname });

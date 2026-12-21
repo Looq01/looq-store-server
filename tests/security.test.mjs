@@ -306,4 +306,32 @@ await t("secrets are not returned or logged by the config endpoints", async () =
   assert.ok(!logs.some((l) => /test-admin-key-123|s{48}/.test(l)));
 });
 
+await t("staff cannot change where customers pay (orderModes) or ad creatives; owners can; changes are audited", async () => {
+  const patch = { orderModes: { ownPayment: { enabled: true, provider: "upi", upiId: "thief@okbank" } } };
+  const denied = await call("PUT", "/api/admin/storefront", { jar: staff.jar, headers: staff.csrf, body: patch });
+  assert.equal(denied.status, 403, denied.text);
+  const branding = await call("PUT", "/api/admin/storefront", { jar: staff.jar, headers: staff.csrf, body: { tagline: "Staff can still edit copy" } });
+  assert.equal(branding.status, 200, branding.text);
+  const csv = await call("POST", "/api/admin/storefront/import?filename=x.json", { jar: staff.jar, headers: staff.csrf, raw: JSON.stringify(patch) });
+  assert.equal(csv.status, 403, csv.text);
+  const cr = await call("POST", "/api/admin/ads/creatives", { jar: staff.jar, headers: staff.csrf, body: {} });
+  assert.equal(cr.status, 403);
+  const owner = await call("PUT", "/api/admin/storefront", { jar: admin.jar, headers: admin.csrf, body: patch });
+  assert.equal(owner.status, 200, owner.text);
+  const rows = await db.all("SELECT action FROM integration_audit WHERE channel = 'admin'");
+  assert.ok(rows.some((r) => r.action === "storefront_saved"));
+});
+
+await t("logo/favicon SVG data images: handler/entity/href tricks are rejected", async () => {
+  const { isSafeDataImage } = await load("commerce/util.js");
+  const b64 = (s) => "data:image/svg+xml;base64," + Buffer.from(s).toString("base64");
+  assert.equal(isSafeDataImage(b64('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><defs><linearGradient id="g"/></defs><rect width="10" height="10" fill="url(#g)"/></svg>')), true);
+  for (const bad of [
+    "<svg/onload=alert(1)>", '<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" onclick="x()"/></svg>', '<svg"onload="x"/>',
+    '<svg><a href="&#106;avascript:alert(1)"><rect/></a></svg>', '<svg><a xlink:href="https://evil.test"><rect/></a></svg>',
+    '<svg><use href="https://evil.test/x.svg#a"/></svg>', "<svg><script>1</script></svg>", '<svg><animate attributeName="href" values="javascript:alert(1)"/></svg>',
+    '<svg><style>@import "https://evil.test/a.css";</style></svg>', '<svg><image href="data:text/html,x"/></svg>',
+  ]) assert.equal(isSafeDataImage(b64(bad)), false, bad);
+});
+
 realLog(`\n${passed} passed`);
