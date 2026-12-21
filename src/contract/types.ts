@@ -291,7 +291,17 @@ export interface StorefrontConfig {
   contact: { email: string; phone: string; address: string; hours: string };
   social: { instagram: string; facebook: string; x: string; youtube: string; pinterest: string };
   onboarded: boolean;
+  /** Curated theme options (accent stays top-level; the server rejects accents with poor contrast on white text). */
+  theme: { background: "white" | "warm" | "cool"; fontPair: "inter" | "serif-sans" | "rounded" };
+  faviconUrl: string;
+  /** Owner-editable pages as Markdown. Placeholders {{store_name}} {{contact_email}} {{contact_phone}} {{contact_address}} {{contact_hours}} {{site_url}} are substituted at render time. */
+  pages: Partial<Record<StorePageKey, string>>;
+  /** Server-controlled (future paid white-label). The admin can never set it. When false the storefront MUST render the "Powered by looq" badge. */
+  whiteLabel: boolean;
 }
+export type StorePageKey = "terms" | "privacy" | "shipping" | "returns" | "about" | "contact" | "faq";
+export const STORE_PAGE_KEYS: StorePageKey[] = ["terms", "privacy", "shipping", "returns", "about", "contact", "faq"];
+export const STORE_PAGE_TITLES: Record<StorePageKey, string> = { terms: "Terms & Conditions", privacy: "Privacy Policy", shipping: "Shipping", returns: "Returns & Refunds", about: "About us", contact: "Contact us", faq: "FAQ" };
 
 /* ---------- generic catalogue: categories, facets ---------- */
 export interface Category {
@@ -390,3 +400,23 @@ export interface AuthConfig {
   /** clientSecret is write-only on PUT; GET returns hasSecret instead. */
   google: { enabled: boolean; clientId: string; clientSecret?: string; hasSecret?: boolean };
 }
+
+/* ---------- integrations (Telegram first; same pattern for future channels) ---------- */
+export interface NotifyPrefs {
+  newOrder: boolean;
+  orderStatus: boolean;
+  payment: boolean;
+  lowStock: boolean;
+  syncFailed: boolean;
+  dailySummary: { enabled: boolean; /** 0-23, UTC+5:30 */ hour: number };
+}
+export interface TelegramStatus {
+  /** false when TELEGRAM_BOT_TOKEN is not set on the server: the UI shows setup steps. */
+  configured: boolean;
+  botUsername?: string;
+  /** Every admin of this store who linked their Telegram. */
+  connections: { userId: string; name: string; username?: string; connectedAt: string }[];
+  /** The calling admin. */
+  mine: { connected: boolean; username?: string; prefs: NotifyPrefs };
+}
+export interface TelegramLink { code: string; deepLink: string; expiresAt: string }
