@@ -8,6 +8,7 @@ import type { Env } from "../env.js";
 import { NodeSqlite } from "../storage/sqlite.js";
 import { MemoryKv } from "../storage/kv.js";
 import type { Services } from "../services.js";
+import { sendDailySummaries } from "../integrations/notifier.js";
 
 const env = { ...process.env } as unknown as Env;
 const port = Number(process.env.PORT ?? 5100);
@@ -60,6 +61,9 @@ const server = createServer((req, res) => {
   });
 });
 server.listen(port, () => console.log(`looq-store-server listening on http://localhost:${port}`));
+// Telegram daily summaries: cheap check every 5 minutes (idempotent per admin per IST day). See docs/telegram.md.
+const summaryTimer = setInterval(() => { void sendDailySummaries(svc); }, 5 * 60_000);
+summaryTimer.unref();
 const stop = () => server.close(() => process.exit(0));
 process.on("SIGINT", stop);
 process.on("SIGTERM", stop);
