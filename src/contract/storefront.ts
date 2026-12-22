@@ -38,7 +38,7 @@ export const DEFAULT_STOREFRONT: StorefrontConfig = {
       whatsapp: { enabled: true, number: "" },
       telegram: { enabled: false, username: "" },
       collect: { name: "required", phone: "required", address: "optional", note: "optional" },
-      template: "Hi {{store_name}}, I would like to order (ref {{order_ref}}):\n\n{{items}}\n\nTotal: {{total}}\n\nName: {{customer_name}}\nPhone: {{customer_phone}}\nAddress: {{customer_address}}\nNote: {{note}}\n\nOrder details: {{order_link}}",
+      template: "Hi {{store_name}}, I would like to order.\nOrder no: {{order_ref}}\n\n{{items}}\n\nTotal: {{total}}\n\nName: {{customer_name}}\nPhone: {{customer_phone}}\nAddress: {{customer_address}}\nNote: {{note}}\n\nOrder details: {{order_link}}",
       confirmation: "Your order was sent to {{store_name}}. They will confirm payment and delivery with you.",
     },
     ownPayment: { enabled: false, provider: "none", publishableKey: "", upiId: "", paymentLink: "", secretConfigured: false },
