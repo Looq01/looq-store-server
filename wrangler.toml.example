@@ -6,22 +6,22 @@ compatibility_date = "2025-01-01"
 compatibility_flags = ["nodejs_compat"]
 workers_dev = false
 
-# Where this Worker answers. Replace looq.ai with your own domain (it must be a site on your Cloudflare account).
-#  * api.looq.ai/*          platform endpoints (sign-up, webhooks, health) and Google sign-in callback
-#  * *.looq.ai/api/* ...    every shop (acme.looq.ai) and every shop admin (acme-admin.looq.ai) reaches the API on ITS OWN host,
+# Where this Worker answers. Replace looqstore.com with your own domain (it must be a site on your Cloudflare account).
+#  * api.looqstore.com/*          platform endpoints (sign-up, webhooks, health) and Google sign-in callback
+#  * *.looqstore.com/api/* ...    every shop (acme.looqstore.com) and every shop admin (acme-admin.looqstore.com) reaches the API on ITS OWN host,
 #                           because the server picks the shop from the Host header (see src/tenancy/tenants.ts).
 #  * /store, /img, /ads.txt, /mcp  are the other server paths a shop host needs.
 # The storefront (looq-storefront), admin (looq-admin) and site (looq-site) Workers live in the looq-store repo.
 routes = [
-  { pattern = "api.looq.ai/*", zone_name = "looq.ai" },
-  { pattern = "*.looq.ai/api/*", zone_name = "looq.ai" },
-  { pattern = "*.looq.ai/store/*", zone_name = "looq.ai" },
-  { pattern = "*.looq.ai/img", zone_name = "looq.ai" },
-  { pattern = "*.looq.ai/ads.txt", zone_name = "looq.ai" },
-  { pattern = "*.looq.ai/mcp", zone_name = "looq.ai" },
+  { pattern = "api.looqstore.com/*", zone_name = "looqstore.com" },
+  { pattern = "*.looqstore.com/api/*", zone_name = "looqstore.com" },
+  { pattern = "*.looqstore.com/store/*", zone_name = "looqstore.com" },
+  { pattern = "*.looqstore.com/img", zone_name = "looqstore.com" },
+  { pattern = "*.looqstore.com/ads.txt", zone_name = "looqstore.com" },
+  { pattern = "*.looqstore.com/mcp", zone_name = "looqstore.com" },
   # admin hosts: listed on their own so they win over the admin app's catch-all route
-  { pattern = "*-admin.looq.ai/api/*", zone_name = "looq.ai" },
-  { pattern = "*-admin.looq.ai/img", zone_name = "looq.ai" },
+  { pattern = "*-admin.looqstore.com/api/*", zone_name = "looqstore.com" },
+  { pattern = "*-admin.looqstore.com/img", zone_name = "looqstore.com" },
 ]
 
 [build]
@@ -42,15 +42,15 @@ crons = ["*/10 * * * *"]    # Telegram daily summaries
 
 [vars]
 NODE_ENV = "production"
-BASE_DOMAIN = "looq.ai"                                 # acme.looq.ai -> store "acme"; acme-admin.looq.ai -> the same store's admin
-STOREFRONT_URL = "https://{slug}.looq.ai"               # used in e-mail links
-ADMIN_URL = "https://{slug}-admin.looq.ai"
-PUBLIC_API_URL = "https://api.looq.ai"                  # Google sign-in callback + links that are not tied to a shop
-CORS_ORIGINS = "https://looq.ai"
+BASE_DOMAIN = "looqstore.com"                                 # acme.looqstore.com -> store "acme"; acme-admin.looqstore.com -> the same store's admin
+STOREFRONT_URL = "https://{slug}.looqstore.com"               # used in e-mail links
+ADMIN_URL = "https://{slug}-admin.looqstore.com"
+PUBLIC_API_URL = "https://api.looqstore.com"                  # Google sign-in callback + links that are not tied to a shop
+CORS_ORIGINS = "https://looqstore.com"
 PLATFORM_SIGNUP = "true"                                # POST /api/platform/tenants (self-serve store creation)
 # Email: MAILER = "resend" once the Resend domain is verified (see the guide)
 MAILER = "console"
-MAIL_FROM = "Looq Store <hello@looq.ai>"
+MAIL_FROM = "Looq Store <hello@looqstore.com>"
 # AI through any OpenAI-compatible API, e.g. OpenRouter (the key is a SECRET, set it with `wrangler secret put AI_API_KEY`)
 # AI_PROVIDER = "openai"
 # AI_BASE_URL = "https://openrouter.ai/api/v1"

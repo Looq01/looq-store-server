@@ -123,4 +123,4 @@ What's next, and where you can help: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Open source under the [GNU AGPL-3.0](LICENSE). You can read, run, change and self-host it. If you run a modified version as a service for others, you must publish your changes under the same license.
 
-Self-hosting is also how you use your own domain: the hosted service gives every store a looq subdomain (for example `yourstore.looq.ai`).
+Self-hosting is also how you use your own domain: the hosted service gives every store a looq subdomain (for example `yourstore.looqstore.com`).
