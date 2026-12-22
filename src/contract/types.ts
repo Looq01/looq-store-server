@@ -292,7 +292,7 @@ export interface StorefrontConfig {
   social: { instagram: string; facebook: string; x: string; youtube: string; pinterest: string };
   onboarded: boolean;
   /** Curated theme options (accent stays top-level; the server rejects accents with poor contrast on white text). */
-  theme: { background: "white" | "warm" | "cool"; fontPair: "inter" | "serif-sans" | "rounded" };
+  theme: { background: "white" | "warm" | "cool" | "blush" | "sage" | "night"; fontPair: "inter" | "serif-sans" | "rounded" | "elegant" | "bold"; corners?: "sharp" | "soft" | "round" };
   faviconUrl: string;
   /** Owner-editable pages as Markdown. Placeholders {{store_name}} {{contact_email}} {{contact_phone}} {{contact_address}} {{contact_hours}} {{site_url}} are substituted at render time. */
   pages: Partial<Record<StorePageKey, string>>;

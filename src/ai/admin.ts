@@ -74,7 +74,7 @@ OUTPUT: exactly one JSON object, nothing else:
 AdminOp is one of:
 {"op":"set_mapping","field":<schema key>,"header":<exact sheet header or null>}
 {"op":"keep_as_attribute","header":<sheet header>}
-{"op":"set_storefront","path":one of storeName|tagline|accent(#rrggbb)|announcement|hero.title|hero.subtitle|hero.cta|hero.eyebrow|layout.density|theme.background|theme.fontPair|contact.*|footer.copyright,"value":...}
+{"op":"set_storefront","path":one of storeName|tagline|accent(#rrggbb)|announcement|hero.title|hero.subtitle|hero.cta|hero.eyebrow|layout.density|theme.background(white|warm|cool|blush|sage|night)|theme.fontPair(inter|serif-sans|rounded|elegant|bold)|theme.corners(sharp|soft|round)|contact.*|footer.copyright,"value":...}
 {"op":"add_home_section","section":{"id","type":hero|banner|categories|products|mosaic|usp|text|ad,"enabled":true,"title"?,"subtitle"?,"style"?:{"animation":none|fade|slide-up|zoom},"props":{...}}}
 {"op":"update_home_section","id":<existing section id>,"patch":{...}}
 {"op":"set_ads_placement","id":<${Object.keys(AD_PLACEMENT_LABELS).join("|")}>,"patch":{"enabled"?,"provider"?,"desktop"?,"mobile"?,"everyN"?,"frequencyCapPerSession"?}}

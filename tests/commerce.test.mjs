@@ -406,7 +406,7 @@ try {
   /* ============================== storefront config ============================== */
   await t("storefront: defaults merged; accent contrast enforced; whiteLabel not writable; theme curated", async () => {
     const g = (await call("GET", "/api/storefront")).json;
-    assert.equal(g.whiteLabel, false); assert.deepEqual(g.theme, { background: "white", fontPair: "inter" });
+    assert.equal(g.whiteLabel, false); assert.deepEqual(g.theme, { background: "white", fontPair: "inter", corners: "soft" });
     assert.equal(g.faviconUrl, ""); assert.deepEqual(g.pages, {}); assert.equal(g.accent, "#d6001c");
     assert.equal((await call("PUT", "/api/admin/storefront", { body: { accent: "#d6001c" } })).status, 401);
     const light = await call("PUT", "/api/admin/storefront", { admin: true, body: { accent: "#ffee00" } });
@@ -422,6 +422,8 @@ try {
     assert.equal((await call("GET", "/api/admin/storefront", { admin: true })).json.whiteLabel, false);
     assert.equal(wl.json.tagline, "Hi there"); assert.equal(wl.json.theme.background, "warm"); assert.equal(wl.json.theme.fontPair, "inter", "merge keeps untouched keys");
     assert.equal((await call("PUT", "/api/admin/storefront", { admin: true, body: { theme: { fontPair: "comic-sans" } } })).status, 422);
+    assert.equal((await call("PUT", "/api/admin/storefront", { admin: true, body: { theme: { corners: "zigzag" } } })).status, 422);
+    assert.equal((await call("PUT", "/api/admin/storefront", { admin: true, body: { theme: { background: "night", corners: "round", fontPair: "elegant" } } })).json.theme.corners, "round");
     const stored = (await db.first("SELECT value_json FROM docs WHERE key = 'storefront:config'")).value_json;
     assert.ok(!stored.includes("whiteLabel"), "never persisted");
     // only the platform (tenant config) can flip it

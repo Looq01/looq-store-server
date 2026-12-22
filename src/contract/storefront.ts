@@ -27,7 +27,7 @@ export const DEFAULT_STOREFRONT: StorefrontConfig = {
   contact: { email: "", phone: "", address: "", hours: "" },
   social: { instagram: "", facebook: "", x: "", youtube: "", pinterest: "" },
   onboarded: false,
-  theme: { background: "white", fontPair: "inter" },
+  theme: { background: "white", fontPair: "inter", corners: "soft" },
   faviconUrl: "",
   pages: {},
   whiteLabel: false,

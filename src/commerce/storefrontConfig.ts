@@ -153,7 +153,7 @@ export const StorefrontPatchSchema = z.object({
   contact: z.object({ email, phone: text(40), address: text(300), hours: text(120) }).partial(),
   social: z.object({ instagram: httpsOrEmpty, facebook: httpsOrEmpty, x: httpsOrEmpty, youtube: httpsOrEmpty, pinterest: httpsOrEmpty }).partial(),
   onboarded: z.boolean(),
-  theme: z.object({ background: z.enum(["white", "warm", "cool"]), fontPair: z.enum(["inter", "serif-sans", "rounded"]) }).partial(),
+  theme: z.object({ background: z.enum(["white", "warm", "cool", "blush", "sage", "night"]), fontPair: z.enum(["inter", "serif-sans", "rounded", "elegant", "bold"]), corners: z.enum(["sharp", "soft", "round"]) }).partial(),
   faviconUrl: assetUrl,
   pages: z.record(z.enum(STORE_PAGE_KEYS as [StorePageKey, ...StorePageKey[]]), pageMd),
   /** `ownPayment.secretConfigured` is not part of the schema on purpose: it is server-controlled and silently dropped. */
@@ -260,7 +260,7 @@ export function configFromCsv(csv: string): { patch: Record<string, any>; ignore
     if ((m = /^footer\.col\.(\d{1,2})\.link\.(\d{1,2})\.(label|href)$/.exec(key))) { const c = (cols[Number(m[1]) - 1] ??= { links: [] }); (c.links[Number(m[2]) - 1] ??= {})[m[3] as "label" | "href"] = val; continue; }
     if (/^(footer\.newsletter|onboarded)$/.test(key)) { setPath(patch, key.split("."), BOOL.test(val)); continue; }
     if (/^pages\.(terms|privacy|shipping|returns|about|contact|faq)$/.test(key)) { setPath(patch, key.split("."), (row[1] ?? "").replace(/\\n/g, "\n")); continue; }
-    if (/^(storeName|tagline|logoUrl|accent|announcement|faviconUrl|hero\.(eyebrow|title|subtitle|cta|imageUrl)|layout\.density|contact\.(email|phone|address|hours)|social\.(instagram|facebook|x|youtube|pinterest)|footer\.copyright|theme\.(background|fontPair))$/.test(key)) { setPath(patch, key.split("."), val); continue; }
+    if (/^(storeName|tagline|logoUrl|accent|announcement|faviconUrl|hero\.(eyebrow|title|subtitle|cta|imageUrl)|layout\.density|contact\.(email|phone|address|hours)|social\.(instagram|facebook|x|youtube|pinterest)|footer\.copyright|theme\.(background|fontPair|corners))$/.test(key)) { setPath(patch, key.split("."), val); continue; }
     ignored.push(key);
   }
   const L = legal.filter((l) => l && (l.label || l.href)).map((l) => ({ label: l.label ?? "", href: l.href ?? "" }));

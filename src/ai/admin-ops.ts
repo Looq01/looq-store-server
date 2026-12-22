@@ -7,7 +7,7 @@ import { cleanData, cleanJson, jsonSize } from "./sanitize.js";
 
 export interface VetEnv { index: CatalogIndex; headers?: string[] }
 
-const STOREFRONT_PATH = /^(storeName|tagline|accent|announcement|logoUrl|faviconUrl|hero\.(eyebrow|title|subtitle|cta|imageUrl)|layout\.density|theme\.(background|fontPair)|contact\.(email|phone|address|hours)|social\.(instagram|facebook|x|youtube|pinterest)|footer\.(newsletter|copyright)|pages\.(terms|privacy|shipping|returns|about|contact|faq))$/;
+const STOREFRONT_PATH = /^(storeName|tagline|accent|announcement|logoUrl|faviconUrl|hero\.(eyebrow|title|subtitle|cta|imageUrl)|layout\.density|theme\.(background|fontPair|corners)|contact\.(email|phone|address|hours)|social\.(instagram|facebook|x|youtube|pinterest)|footer\.(newsletter|copyright)|pages\.(terms|privacy|shipping|returns|about|contact|faq))$/;
 const SECTION_TYPES = new Set(["hero", "banner", "categories", "products", "mosaic", "usp", "text", "ad"]);
 const ANIMS = new Set(["none", "fade", "slide-up", "zoom"]);
 const CSS_COLOR = /^(#[0-9a-f]{3,8}|rgba?\([\d\s.,%]+\)|hsla?\([\d\s.,%deg]+\)|var\(--[\w-]+\)|)$/i;
@@ -41,8 +41,9 @@ function semantic(op: AdminOp, env: VetEnv): AdminOp | null {
       if (op.path === "accent") return typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v) ? op : null;
       if (op.path === "footer.newsletter") return typeof v === "boolean" ? op : null;
       if (op.path === "layout.density") return v === "compact" || v === "comfortable" || v === "spacious" ? op : null;
-      if (op.path === "theme.background") return v === "white" || v === "warm" || v === "cool" ? op : null;
-      if (op.path === "theme.fontPair") return v === "inter" || v === "serif-sans" || v === "rounded" ? op : null;
+      if (op.path === "theme.background") return ["white", "warm", "cool", "blush", "sage", "night"].includes(v as string) ? op : null;
+      if (op.path === "theme.fontPair") return ["inter", "serif-sans", "rounded", "elegant", "bold"].includes(v as string) ? op : null;
+      if (op.path === "theme.corners") return ["sharp", "soft", "round"].includes(v as string) ? op : null;
       return typeof v === "string" && v.length <= 600 ? op : null;
     }
     case "add_home_section": {
