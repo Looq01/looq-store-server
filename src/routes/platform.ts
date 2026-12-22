@@ -14,6 +14,7 @@ import { audit } from "../integrations/store.js";
 import { verifyEmailMail } from "../mail/templates.js";
 import { sendMail } from "../mail/index.js";
 import { clearTenantCache, createTenant, normalizeSlug, slugAvailable, suggestSlug, updateTenant, type Tenant } from "../tenancy/tenants.js";
+import { getStorefront } from "../commerce/storefrontConfig.js";
 
 const NO_STORE = { "cache-control": "no-store" };
 const ok = (data: unknown, status = 200) => json(data, status, NO_STORE);
@@ -32,9 +33,11 @@ export function register(r: Router): void {
     const t = c.tenant;
     const cfg = await getAuthConfig(c.svc, t);
     const med = t.config.source.kind === "medusa" ? t.config.source.medusa : undefined;
+    // The name the owner set in Branding wins over the name the store was created with.
+    const shown = await getStorefront(c.svc, t).then((sf) => sf.storeName, () => "");
     return cachedJson(c.req, {
       slug: t.slug,
-      name: t.name,
+      name: shown || t.name,
       backend: backendOf(t),
       ...(med ? { medusa: { baseUrl: med.baseUrl, publishableKey: med.publishableKey } } : {}),
       features: { ai: !!t.config.aiEnabled, google: isGoogleConfigured(cfg), mcp: !!t.config.mcpEnabled },
