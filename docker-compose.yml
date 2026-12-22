@@ -1,0 +1,23 @@
+# One command: `docker compose up`. Starts the server on http://localhost:5100 with a demo store.
+# Want the storefront and admin too? Run `docker compose up` in the looq-store repo instead: it starts everything.
+services:
+  server:
+    build: .
+    ports: ["5100:5100"]
+    environment:
+      DEFAULT_TENANT: demo
+      DEFAULT_SOURCE: demo
+      SESSION_SECRET: ${SESSION_SECRET:-local-only-session-secret-change-me-0123456789}
+      ADMIN_KEY: ${ADMIN_KEY:-local-admin-key-change-me}
+      COOKIE_SECURE: "false"
+      CORS_ORIGINS: http://localhost:5173,http://localhost:5174
+      STOREFRONT_URL: http://localhost:5173
+      ADMIN_URL: http://localhost:5174
+      AI_PROVIDER: ${AI_PROVIDER:-}
+      AI_BASE_URL: ${AI_BASE_URL:-}
+      AI_API_KEY: ${AI_API_KEY:-}
+      AI_MODEL: ${AI_MODEL:-}
+    volumes: ["looq-data:/data"]
+    restart: unless-stopped
+volumes:
+  looq-data:
