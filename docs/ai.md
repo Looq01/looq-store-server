@@ -10,7 +10,7 @@ Two assistants, one engine switch. Code: `src/ai/*`, routes: `src/routes/assista
 Both return `mode: "ai"` (LLM answered) or `mode: "demo"` (deterministic engine, no network).
 
 ## Engines
-* `AI_PROVIDER=anthropic|openai` + `AI_API_KEY` (+ `AI_MODEL`, `AI_BASE_URL` for OpenAI-compatible endpoints). Plain `fetch`, 20 s timeout. Unset => **demo engine**.
+* `AI_PROVIDER=anthropic|openai` (aliases for any OpenAI-compatible endpoint: `openai-compatible`, `openrouter`, `groq`, `together`) + `AI_API_KEY` (+ `AI_MODEL`, `AI_BASE_URL` for OpenAI-compatible endpoints). Plain `fetch`, 20 s timeout. Unset => **demo engine**.
 * Any LLM failure (network, HTTP error, non-JSON, schema violation) falls back to the demo engine for that request; nothing from the bad output is returned.
 * **Demo shopper** (`demo-shopper.ts`): parses price ("under 1500", "between 500 and 2k", "above 50k"), colours (from the real facets), sort words (cheapest, best sellers, deals), category (against the real category tree) and intents (greeting, compare, similar/goes-with, about this product, add to cart, shipping/payment info, address/shipping steps). Relaxes filters progressively and says so. Replies are proactive and end with a question plus up to 4 follow-up chips.
 * **Demo admin** (`demo-admin.ts`): map columns (`suggestMapping`), homepage sections, promotion banner, ad placements, animations, product copy/SEO, tagline/announcement. Grounded in the real catalogue (images, categories, discounts).

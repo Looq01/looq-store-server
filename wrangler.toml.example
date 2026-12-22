@@ -1,8 +1,28 @@
 # Example only. Copy to wrangler.toml and fill in your own ids. Nothing here deploys by itself.
-name = "looq-store-server"
+# Step-by-step guide: docs/deploy-cloudflare.md
+name = "looq-store-api"
 main = "dist/entry/worker.js"
 compatibility_date = "2025-01-01"
 compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+
+# Where this Worker answers. Replace looq.ai with your own domain (it must be a site on your Cloudflare account).
+#  * api.looq.ai/*          platform endpoints (sign-up, webhooks, health) and Google sign-in callback
+#  * *.looq.ai/api/* ...    every shop (acme.looq.ai) and every shop admin (acme-admin.looq.ai) reaches the API on ITS OWN host,
+#                           because the server picks the shop from the Host header (see src/tenancy/tenants.ts).
+#  * /store, /img, /ads.txt, /mcp  are the other server paths a shop host needs.
+# The storefront (looq-storefront), admin (looq-admin) and site (looq-site) Workers live in the looq-store repo.
+routes = [
+  { pattern = "api.looq.ai/*", zone_name = "looq.ai" },
+  { pattern = "*.looq.ai/api/*", zone_name = "looq.ai" },
+  { pattern = "*.looq.ai/store/*", zone_name = "looq.ai" },
+  { pattern = "*.looq.ai/img", zone_name = "looq.ai" },
+  { pattern = "*.looq.ai/ads.txt", zone_name = "looq.ai" },
+  { pattern = "*.looq.ai/mcp", zone_name = "looq.ai" },
+  # admin hosts: listed on their own so they win over the admin app's catch-all route
+  { pattern = "*-admin.looq.ai/api/*", zone_name = "looq.ai" },
+  { pattern = "*-admin.looq.ai/img", zone_name = "looq.ai" },
+]
 
 [build]
 command = "npm run build"
@@ -22,10 +42,21 @@ crons = ["*/10 * * * *"]    # Telegram daily summaries
 
 [vars]
 NODE_ENV = "production"
-BASE_DOMAIN = ""
-CORS_ORIGINS = ""
-PUBLIC_API_URL = ""
-# Secrets (never put these in this file):
-#   wrangler secret put SESSION_SECRET
-#   wrangler secret put ADMIN_KEY
-#   wrangler secret put TELEGRAM_BOT_TOKEN ...
+BASE_DOMAIN = "looq.ai"                                 # acme.looq.ai -> store "acme"; acme-admin.looq.ai -> the same store's admin
+STOREFRONT_URL = "https://{slug}.looq.ai"               # used in e-mail links
+ADMIN_URL = "https://{slug}-admin.looq.ai"
+PUBLIC_API_URL = "https://api.looq.ai"                  # Google sign-in callback + links that are not tied to a shop
+CORS_ORIGINS = "https://looq.ai"
+PLATFORM_SIGNUP = "true"                                # POST /api/platform/tenants (self-serve store creation)
+# Email: MAILER = "resend" once the Resend domain is verified (see the guide)
+MAILER = "console"
+MAIL_FROM = "Looq Store <hello@looq.ai>"
+# AI through any OpenAI-compatible API, e.g. OpenRouter (the key is a SECRET, set it with `wrangler secret put AI_API_KEY`)
+# AI_PROVIDER = "openai"
+# AI_BASE_URL = "https://openrouter.ai/api/v1"
+# AI_MODEL = "openai/gpt-4o-mini"
+
+# Secrets (never put these in this file; each is one `npx wrangler secret put NAME`):
+#   SESSION_SECRET (32+ random chars)  ADMIN_KEY (16+ random chars)  RESEND_API_KEY  AI_API_KEY
+#   TELEGRAM_BOT_TOKEN  TELEGRAM_WEBHOOK_SECRET  RAZORPAY_KEY_ID  RAZORPAY_KEY_SECRET  RAZORPAY_WEBHOOK_SECRET
+#   GOOGLE_SA_EMAIL  GOOGLE_SA_PRIVATE_KEY

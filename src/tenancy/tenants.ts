@@ -82,9 +82,10 @@ export async function updateTenant(svc: Services, t: Tenant, patch: { name?: str
 
 /** Subdomain rules: 3–40 chars, a–z 0–9 and dashes, not reserved. */
 const RESERVED = new Set(["www", "api", "admin", "app", "mail", "static", "assets", "cdn", "store", "shop", "dashboard", "login", "signup", "help", "support"]);
+const ADMIN_SUFFIX = "-admin";
 export const normalizeSlug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
 export async function slugAvailable(svc: Services, slug: string): Promise<boolean> {
-  return slug.length >= 3 && !RESERVED.has(slug) && !(await svc.db.first("SELECT 1 AS x FROM tenants WHERE slug = ?", slug));
+  return slug.length >= 3 && !RESERVED.has(slug) && !slug.endsWith(ADMIN_SUFFIX) && !(await svc.db.first("SELECT 1 AS x FROM tenants WHERE slug = ?", slug));
 }
 /** Their name if free, else name + random digits (as the owner described). */
 export async function suggestSlug(svc: Services, wanted: string): Promise<string> {
@@ -104,6 +105,8 @@ export async function resolveTenant(svc: Services, req: Request): Promise<Tenant
   const base = (env.BASE_DOMAIN ?? "").toLowerCase();
   let slug: string | null = null;
   if (base && host.endsWith(`.${base}`)) slug = host.slice(0, -(base.length + 1)).split(".").pop() ?? null;
+  // `<slug>-admin.<base>` is that store's admin app (one wildcard DNS/cert level; see docs/deploy-cloudflare.md). Slugs ending in "-admin" are never handed out.
+  if (slug && slug.endsWith(ADMIN_SUFFIX) && slug.length > ADMIN_SUFFIX.length) slug = slug.slice(0, -ADMIN_SUFFIX.length);
   // X-Tenant lets a caller pick ANY store: it exists for local development and tests only (default off outside NODE_ENV=development)
   if (!slug && isTrue(env.ALLOW_TENANT_HEADER, env.NODE_ENV === "development")) {
     const h = (req.headers.get("x-tenant") ?? "").trim().toLowerCase();

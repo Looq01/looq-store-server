@@ -8,3 +8,4 @@ dist
 *.log
 data/
 .DS_Store
+wrangler.toml

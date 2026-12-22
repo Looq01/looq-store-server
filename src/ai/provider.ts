@@ -9,6 +9,8 @@ export function providerOf(svc: Services): ProviderKind | null {
   const p = (svc.env.AI_PROVIDER ?? "").trim().toLowerCase();
   if (!svc.env.AI_API_KEY) return null;
   if (p === "anthropic" || p === "openai") return p;
+  // friendly names for any OpenAI-compatible endpoint (set AI_BASE_URL)
+  if (p === "openai-compatible" || p === "openai_compatible" || p === "openrouter" || p === "groq" || p === "together") return "openai";
   return null;
 }
 

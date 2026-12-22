@@ -334,6 +334,18 @@ await t("logo/favicon SVG data images: handler/entity/href tricks are rejected",
   ]) assert.equal(isSafeDataImage(b64(bad)), false, bad);
 });
 
+await t("<slug>-admin.<base> resolves to the store, and nobody can register a slug that ends in -admin", async () => {
+  const { resolveTenant, slugAvailable, createTenant } = await load("tenancy/tenants.js");
+  const prod = mk({ NODE_ENV: "production", BASE_DOMAIN: "looq.test", ALLOW_TENANT_HEADER: "false" });
+  const acme = await createTenant(prod, "acme-shop", "Acme");
+  const at = async (host) => resolveTenant(prod, new Request(`https://${host}/api/tenant/public`, { headers: { host } }));
+  assert.equal((await at("acme-shop.looq.test"))?.id, acme.id);
+  assert.equal((await at("acme-shop-admin.looq.test"))?.id, acme.id);
+  assert.equal(await at("admin.looq.test"), null, "bare admin host is not a store");
+  assert.equal(await at("api.looq.test"), null);
+  assert.equal(await slugAvailable(prod, "evil-admin"), false);
+});
+
 await t("assistant output: external markdown links are reduced to their label, in-store links stay", async () => {
   const { stripExternalLinks } = await load("ai/sanitize.js");
   assert.equal(stripExternalLinks("Pay at [secure checkout](https://evil.example/pay) now"), "Pay at secure checkout now");

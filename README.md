@@ -48,6 +48,8 @@ npx wrangler deploy
 ```
 Set `BASE_DOMAIN`, `CORS_ORIGINS`, `PUBLIC_API_URL` in `[vars]`. The cron trigger (`*/10 * * * *`) sends Telegram daily summaries. This repo never deploys anything by itself.
 
+Full walkthrough for non-experts (DNS, wildcard shop addresses, secrets, email, AI, cost): [docs/deploy-cloudflare.md](docs/deploy-cloudflare.md).
+
 ## Run on EC2 (node + systemd or pm2)
 
 Requires Node >= 22.5 (`node:sqlite`). No Docker needed.
