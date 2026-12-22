@@ -1,5 +1,11 @@
 # Security
 
+## Reporting a vulnerability
+
+Please don't open a public issue. Use GitHub's private report instead: open the **Security** tab of
+[looq-store-server](https://github.com/Mayank06711/looq-store-server/security), then **Report a vulnerability**. You'll get a reply within a few days,
+and we'll credit you in the fix unless you'd rather stay anonymous.
+
 Scope: `looq-store-server` — a multi-tenant, fetch-standard commerce API that runs on Cloudflare Workers (D1 + KV) and on Node (node:sqlite).
 Regression tests for everything below: `tests/security.test.mjs` (part of `npm test`).
 
