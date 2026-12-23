@@ -1,3 +1,4 @@
+import { MemoryKv } from "../storage/kv.js";
 import type { ZodType } from "zod";
 import type { Services } from "../services.js";
 import type { Tenant } from "../tenancy/tenants.js";
@@ -153,11 +154,18 @@ export class Router {
   }
 }
 
-/** Fixed-window per-key counter on KV/memory. Not atomic on KV, which is fine for abuse protection. */
+/* Loose limits (browsing, catalogue, the global per-IP guard) count in this isolate's memory: no KV write per request,
+ * which keeps busy shops inside the Workers KV free tier (1,000 writes a day). Strict limits (sign-in, sign-up, password
+ * reset: limit <= STRICT_MAX) are rare and must hold across isolates, so they still count in KV. */
+const STRICT_MAX = 30;
+const localCounts = new MemoryKv();
+
+/** Fixed-window per-key counter. Not atomic, which is fine for abuse protection. */
 export async function rateLimit(svc: Services, name: string, key: string, limit: number, windowSec: number): Promise<void> {
+  const store = limit <= STRICT_MAX ? svc.kv : localCounts;
   const bucket = Math.floor(Date.now() / 1000 / windowSec);
   const k = `rl:${name}:${key}:${bucket}`;
-  const n = Number((await svc.kv.get(k)) ?? 0) + 1;
+  const n = Number((await store.get(k)) ?? 0) + 1;
   if (n > limit) throw tooMany(windowSec - (Math.floor(Date.now() / 1000) % windowSec));
-  await svc.kv.put(k, String(n), windowSec * 2);
+  await store.put(k, String(n), windowSec * 2);
 }
