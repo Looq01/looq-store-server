@@ -166,13 +166,15 @@ export function register(r: Router): void {
     let tenant: Tenant;
     try { tenant = await createTenant(c.svc, slug, body.storeName, { source: { kind: "demo" } }); }
     catch { throw conflict("subdomain_taken", "That address was just taken, pick another", { suggestion: await suggestSlug(c.svc, slug) }); }
-    // the owner proves their mailbox before the first sign-in (default AuthConfig.requireEmailVerification = true)
-    const admin = await createUser(c.svc, tenant.id, { email: body.email, name: body.name, passwordHash: hash, role: "admin", verified: false });
+    // the owner proves their mailbox before the first sign-in (default AuthConfig.requireEmailVerification = true),
+    // unless no real mailer is configured (MAILER=console): then the link could never arrive and the owner would be locked out
+    const canMail = (c.svc.env.MAILER ?? "console").toLowerCase() !== "console";
+    const admin = await createUser(c.svc, tenant.id, { email: body.email, name: body.name, passwordHash: hash, role: "admin", verified: !canMail });
     if (!admin) { await c.svc.db.run("DELETE FROM tenants WHERE id = ?", tenant.id); clearTenantCache(); throw new HttpError(500, "internal_error", "Could not create the store"); }
-    background(c.svc, "platform-verify-mail", (async () => {
+    if (canMail) background(c.svc, "platform-verify-mail", (async () => {
       const raw = await issueToken(c.svc, tenant.id, admin.id, "verify", 24 * 3600);
       await sendMail(c.svc, verifyEmailMail(tenant.name, admin.email, admin.name, `${appBase(c.svc, tenant, "admin", adminUrl)}/verify?token=${encodeURIComponent(raw)}`));
     })());
-    return ok({ tenant: { slug: tenant.slug, name: tenant.name }, storefrontUrl, adminUrl, verificationRequired: true }, 201);
+    return ok({ tenant: { slug: tenant.slug, name: tenant.name }, storefrontUrl, adminUrl, verificationRequired: canMail }, 201);
   }, { noTenant: true, rate: { limit: 5, windowSec: 3600, name: "platform-signup" } });
 }
