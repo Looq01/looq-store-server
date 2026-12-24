@@ -6,6 +6,7 @@ import { json } from "../http/respond.js";
 import { background } from "../services.js";
 import { randomId } from "../crypto/index.js";
 import { sendMail } from "../mail/index.js";
+import { contactAckMail } from "../mail/templates.js";
 import { cleanText, emailSchema, phoneSchema } from "../auth/validate.js";
 import { getStorefront } from "../commerce/storefrontConfig.js";
 import { nowIso, plain, stripHtml } from "../commerce/util.js";
@@ -44,12 +45,8 @@ export function register(r: Router): void {
     background(c.svc, "contact-mail", (async () => {
       const cfg = await getStorefront(c.svc, c.tenant);
       const store = cfg.storeName || c.tenant.name;
-      await sendMail(c.svc, {
-        to: b.email, subject: `We got your message — ${store}`,
-        // deliberately does NOT quote the sender's text: anyone could otherwise make us mail arbitrary content to any address
-        text: `Hello,\n\nThanks for contacting ${store}. We've received your message and will reply as soon as we can${cfg.contact.hours ? ` (support hours: ${cfg.contact.hours})` : ""}.\n\nIf you didn't write to us, you can ignore this email.\n\n— ${store}`,
-      });
-      if (cfg.contact.email) await sendMail(c.svc, { to: cfg.contact.email, subject: `New contact message: ${b.subject || "(no subject)"}`.slice(0, 200), text: `From: ${b.name} <${b.email}>${b.phone ? ` / ${b.phone}` : ""}${b.orderNumber ? `\nOrder: ${b.orderNumber}` : ""}\n\n${b.message}` });
+      await sendMail(c.svc, { ...contactAckMail(store, b.email, cfg.contact.hours || undefined), fromName: store, replyTo: cfg.contact.email || undefined });
+      if (cfg.contact.email) await sendMail(c.svc, { fromName: `${store} contact form`, replyTo: b.email, tag: "contact-owner", to: cfg.contact.email, subject: `New contact message: ${b.subject || "(no subject)"}`.slice(0, 200), text: `From: ${b.name} <${b.email}>${b.phone ? ` / ${b.phone}` : ""}${b.orderNumber ? `\nOrder: ${b.orderNumber}` : ""}\n\n${b.message}` });
     })());
     return json({ ok: true }, 200, NO_STORE);
   }, { rate: { limit: 5, windowSec: 600, name: "contact" }, maxBody: 16 * 1024 });

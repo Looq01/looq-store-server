@@ -1,14 +1,16 @@
 /** Checkout: re-prices from the catalogue, validates stock, charges (mock) / creates the gateway order (Razorpay), persists the order and fans out side effects. */
 import { z } from "zod";
 import type { Address, CartLine, Order, OrderLine, PaymentMethod } from "../contract/index.js";
-import { round2 } from "../contract/index.js";
+import { formatMoney, round2 } from "../contract/index.js";
 import type { Services } from "../services.js";
 import { background, emit } from "../services.js";
 import type { Tenant } from "../tenancy/tenants.js";
 import { HttpError, conflict, unavailable } from "../http/errors.js";
 import { getCatalog, paymentMethodsFor } from "../catalog/service.js";
 import { mirrorOrder } from "../sources/index.js";
-import { sendMail } from "../mail/index.js";
+import { sendMail, type MailMessage } from "../mail/index.js";
+import { orderConfirmationMail } from "../mail/templates.js";
+import { appBase } from "../auth/users.js";
 import { serialize } from "../sources/types.js";
 import { cleanText, emailSchema } from "../auth/validate.js";
 import { codFeeFor, priceCart, shippingFor } from "./cart.js";
@@ -156,7 +158,7 @@ async function doPlace(svc: Services, tenant: Tenant, o: { lines: CartLine[]; in
   emit(svc, { type: "order.created", tenantId: tenant.id, orderId: id });
   if (paymentStatus === "paid") emit(svc, { type: "payment.received", tenantId: tenant.id, orderId: id });
   background(svc, "mirror-order", mirrorOrder(svc, tenant, order).then((ok) => ok ? svc.db.run("UPDATE orders SET mirrored = 1 WHERE tenant_id = ? AND id = ?", tenant.id, id) : undefined));
-  if (address.email) background(svc, "order-mail", sendMail(svc, confirmationMail(tenant, order, address.email)));
+  if (address.email) background(svc, "order-mail", sendMail(svc, confirmationMail(svc, tenant, order, address.email)));
 
   const token = await orderToken(svc, tenant.id, id);
   return {
@@ -165,11 +167,15 @@ async function doPlace(svc: Services, tenant: Tenant, o: { lines: CartLine[]; in
   };
 }
 
-function confirmationMail(tenant: Tenant, o: Order, to: string) {
-  const items = o.lines.map((l) => `- ${l.qty} x ${l.title}${l.variantLabel ? ` (${l.variantLabel})` : ""}: ${l.lineTotal}`).join("\n");
-  return {
-    to,
-    subject: `Your ${tenant.name} order ${o.number}`,
-    text: `Thanks for your order, ${o.address.fullName}!\n\nOrder ${o.number}\n${items}\n\nShipping: ${o.shipping}\nTotal: ${o.total} ${o.currency}\nPayment: ${o.paymentMethod === "cod" ? "cash on delivery" : o.paymentStatus}\n\nTrack it any time with your order number and this email address or your phone number.\n\n— ${tenant.name}`,
-  };
+function confirmationMail(svc: Services, tenant: Tenant, o: Order, to: string): MailMessage {
+  const money = (v: number) => formatMoney(v, o.currency);
+  const shop = appBase(svc, tenant, "storefront");
+  const m = orderConfirmationMail({
+    store: tenant.name, to, customerName: o.address.fullName, number: o.number,
+    lines: o.lines.map((l) => ({ qty: l.qty, title: l.title, variant: l.variantLabel || undefined, total: money(l.lineTotal) })),
+    shipping: o.shipping > 0 ? money(o.shipping) : "Free", total: money(o.total),
+    payment: o.paymentMethod === "cod" ? "Cash on delivery" : o.paymentStatus === "paid" ? "Paid" : "Payment pending",
+    trackUrl: shop ? `${shop}/track` : undefined,
+  });
+  return { ...m, fromName: tenant.name };
 }

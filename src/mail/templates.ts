@@ -1,30 +1,162 @@
 import type { MailMessage } from "./index.js";
 
+/*
+ * Transactional e-mail layout. Built for inboxes, not browsers:
+ *  - table layout + inline styles (Gmail strips <style>, Outlook ignores most CSS)
+ *  - a "bulletproof" button (the link fills a coloured table cell, so it is clickable in Outlook too) and the raw link under it
+ *  - hidden preheader text (the grey line inboxes show next to the subject)
+ *  - always a plain-text part with the same content (missing text parts are a spam signal)
+ *  - no images, no tracking pixels, no URL shorteners; every link points at the shop's own looqstore.com address
+ */
+
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
-function layout(store: string, heading: string, lines: string[], cta?: { label: string; url: string }, foot?: string): { text: string; html: string } {
-  const text = [heading, "", ...lines, ...(cta ? ["", `${cta.label}: ${cta.url}`] : []), "", foot ?? "If you didn't expect this email you can ignore it.", "", `— ${store}`].join("\n");
-  const html = `<div style="font-family:system-ui,-apple-system,Segoe UI,sans-serif;max-width:480px;margin:0 auto;padding:24px;color:#111">
-<h2 style="margin:0 0 16px">${esc(heading)}</h2>
-${lines.map((l) => `<p style="margin:0 0 12px;line-height:1.5">${esc(l)}</p>`).join("\n")}
-${cta ? `<p style="margin:20px 0"><a href="${esc(cta.url)}" style="background:#111;color:#fff;padding:10px 18px;border-radius:6px;text-decoration:none;display:inline-block">${esc(cta.label)}</a></p><p style="font-size:12px;color:#555;word-break:break-all">${esc(cta.url)}</p>` : ""}
-<p style="font-size:12px;color:#777;margin-top:24px">${esc(foot ?? "If you didn't expect this email you can ignore it.")}<br>— ${esc(store)}</p></div>`;
+const FONT = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif";
+const INK = "#111111";
+const MUTED = "#5f6368";
+
+export interface MailRow { label: string; value: string; strong?: boolean }
+interface LayoutOpts {
+  store: string;
+  preheader: string;
+  heading: string;
+  lines: string[];
+  cta?: { label: string; url: string };
+  rows?: MailRow[];          // a small two-column table (order lines, totals)
+  after?: string[];          // paragraphs after the button / table
+  foot?: string;             // why the reader got this e-mail
+}
+
+function layout(o: LayoutOpts): { text: string; html: string } {
+  const foot = o.foot ?? "If you didn't expect this email, you can safely ignore it.";
+  const text = [
+    o.heading, "",
+    ...o.lines.flatMap((l) => [l, ""]),
+    ...(o.rows?.length ? [...o.rows.map((r) => `${r.label}: ${r.value}`), ""] : []),
+    ...(o.cta ? [`${o.cta.label}:`, o.cta.url, ""] : []),
+    ...(o.after ?? []).flatMap((l) => [l, ""]),
+    "--", foot, `${o.store} · sent with looq store (looqstore.com)`,
+  ].join("\n");
+
+  const p = (t: string) => `<p style="margin:0 0 14px;font-family:${FONT};font-size:16px;line-height:24px;color:${INK}">${esc(t)}</p>`;
+  const button = o.cta ? `
+<table role="presentation" cellspacing="0" cellpadding="0" border="0" style="margin:24px 0 8px">
+  <tr><td align="center" bgcolor="${INK}" style="border-radius:10px">
+    <a href="${esc(o.cta.url)}" target="_blank" style="display:inline-block;padding:14px 26px;font-family:${FONT};font-size:16px;font-weight:600;line-height:20px;color:#ffffff;text-decoration:none;border-radius:10px">${esc(o.cta.label)}</a>
+  </td></tr>
+</table>
+<p style="margin:0 0 18px;font-family:${FONT};font-size:13px;line-height:20px;color:${MUTED}">Button not working? Copy this link into your browser:<br><a href="${esc(o.cta.url)}" target="_blank" style="color:${INK};word-break:break-all">${esc(o.cta.url)}</a></p>` : "";
+  const table = o.rows?.length ? `
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:8px 0 18px;border-top:1px solid #e8e8e8">
+  ${o.rows.map((r) => `<tr>
+    <td style="padding:10px 0;border-bottom:1px solid #e8e8e8;font-family:${FONT};font-size:15px;line-height:22px;color:${r.strong ? INK : MUTED};${r.strong ? "font-weight:700;" : ""}">${esc(r.label)}</td>
+    <td align="right" style="padding:10px 0 10px 12px;border-bottom:1px solid #e8e8e8;font-family:${FONT};font-size:15px;line-height:22px;color:${INK};white-space:nowrap;${r.strong ? "font-weight:700;" : ""}">${esc(r.value)}</td>
+  </tr>`).join("")}
+</table>` : "";
+
+  const html = `<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>${esc(o.heading)}</title></head>
+<body style="margin:0;padding:0;background:#f4f4f5">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent">${esc(o.preheader)}&#8203;&nbsp;&#8203;&nbsp;&#8203;&nbsp;</div>
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background:#f4f4f5">
+  <tr><td align="center" style="padding:32px 16px">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:560px">
+      <tr><td style="padding:0 4px 16px;font-family:${FONT};font-size:18px;font-weight:800;letter-spacing:-0.3px;color:${INK}">${esc(o.store)}</td></tr>
+      <tr><td style="background:#ffffff;border:1px solid #e8e8e8;border-radius:16px;padding:32px 28px">
+        <h1 style="margin:0 0 18px;font-family:${FONT};font-size:24px;line-height:30px;font-weight:800;color:${INK}">${esc(o.heading)}</h1>
+        ${o.lines.map(p).join("\n        ")}
+        ${table}
+        ${button}
+        ${(o.after ?? []).map(p).join("\n        ")}
+      </td></tr>
+      <tr><td style="padding:18px 4px 0;font-family:${FONT};font-size:12px;line-height:18px;color:${MUTED}">${esc(foot)}<br>${esc(o.store)} · sent with <a href="https://looqstore.com" target="_blank" style="color:${MUTED}">looq store</a></td></tr>
+    </table>
+  </td></tr>
+</table>
+</body></html>`;
   return { text, html };
 }
 
 export function verifyEmailMail(store: string, to: string, name: string, url: string): MailMessage {
-  const l = layout(store, "Confirm your email", [`Hi ${name}, welcome to ${store}.`, "Confirm your email address to finish creating your account. The link works once and expires in 24 hours."], { label: "Confirm email", url });
-  return { to, subject: `Confirm your email for ${store}`, ...l };
+  const l = layout({
+    store, preheader: `One click to confirm your email for ${store}.`, heading: "Confirm your email",
+    lines: [`Hi ${name},`, `Thanks for joining ${store}. Please confirm this is your email address to finish setting up your account.`],
+    cta: { label: "Confirm my email", url },
+    after: ["The link works once and expires in 24 hours."],
+    foot: `You're receiving this because this address was used to create an account at ${store}. If that wasn't you, ignore this email and no account will be activated.`,
+  });
+  return { to, subject: `Confirm your email for ${store}`, tag: "verify", ...l };
 }
+
+export function platformConfirmMail(storeName: string, to: string, name: string, address: string, url: string): MailMessage {
+  const l = layout({
+    store: "looq store", preheader: `Confirm your email and ${storeName} goes live at ${address}.`, heading: "Confirm your email to create your shop",
+    lines: [`Hi ${name},`, `You're one click away from your shop ${storeName} at ${address}. Confirm this is your email address and we'll create it right away.`],
+    cta: { label: "Confirm and create my shop", url },
+    after: ["The link works once and expires in 24 hours. After that the address is released."],
+    foot: "You're receiving this because this address was used to sign up at looqstore.com. If that wasn't you, ignore this email and no shop will be created.",
+  });
+  return { to, subject: `Confirm your email to create ${storeName}`, tag: "platform-confirm", ...l };
+}
+
 export function alreadyRegisteredMail(store: string, to: string, resetUrl: string): MailMessage {
-  const l = layout(store, "You already have an account", [`Someone (hopefully you) tried to sign up to ${store} with this email address, but an account already exists.`, "You can sign in as usual. If you forgot your password you can reset it:"], { label: "Reset password", url: resetUrl });
-  return { to, subject: `You already have an account at ${store}`, ...l };
+  const l = layout({
+    store, preheader: `You already have an account at ${store}.`, heading: "You already have an account",
+    lines: [`Someone, hopefully you, tried to sign up to ${store} with this email address, but an account already exists.`, "You can sign in as usual. If you've forgotten your password, you can choose a new one:"],
+    cta: { label: "Reset my password", url: resetUrl },
+    after: ["The link works once and expires in 1 hour."],
+  });
+  return { to, subject: `You already have an account at ${store}`, tag: "already-registered", ...l };
 }
+
 export function resetPasswordMail(store: string, to: string, url: string): MailMessage {
-  const l = layout(store, "Reset your password", ["We received a request to reset your password. The link works once and expires in 1 hour."], { label: "Choose a new password", url }, "If you didn't ask for this you can ignore it; your password stays the same.");
-  return { to, subject: `Reset your ${store} password`, ...l };
+  const l = layout({
+    store, preheader: `Choose a new password for ${store}. The link expires in 1 hour.`, heading: "Reset your password",
+    lines: ["We received a request to reset the password for your account.", "Click the button below to choose a new one."],
+    cta: { label: "Choose a new password", url },
+    after: ["The link works once and expires in 1 hour."],
+    foot: "If you didn't ask for this, ignore this email. Your password stays the same.",
+  });
+  return { to, subject: `Reset your ${store} password`, tag: "reset", ...l };
 }
+
 export function passwordChangedMail(store: string, to: string): MailMessage {
-  const l = layout(store, "Your password was changed", ["The password for your account was just changed and you were signed out of your other devices.", "If this wasn't you, reset your password right away."]);
-  return { to, subject: `Your ${store} password was changed`, ...l };
+  const l = layout({
+    store, preheader: `The password for your ${store} account was just changed.`, heading: "Your password was changed",
+    lines: ["The password for your account was just changed, and you were signed out on your other devices.", "If this was you, there's nothing else to do. If it wasn't, reset your password right away from the sign-in page."],
+    foot: `This is a security notice for your ${store} account.`,
+  });
+  return { to, subject: `Your ${store} password was changed`, tag: "password-changed", ...l };
+}
+
+export interface OrderMailInput {
+  store: string; to: string; customerName: string; number: string;
+  lines: { qty: number; title: string; variant?: string; total: string }[];
+  shipping: string; total: string; payment: string; trackUrl?: string;
+}
+export function orderConfirmationMail(o: OrderMailInput): MailMessage {
+  const l = layout({
+    store: o.store, preheader: `Order ${o.number} is confirmed. Total ${o.total}.`, heading: `Thanks for your order, ${o.customerName.split(" ")[0] || o.customerName}`,
+    lines: [`We've received order ${o.number} and ${o.store} will get it ready for you.`],
+    rows: [
+      ...o.lines.map((x) => ({ label: `${x.qty} × ${x.title}${x.variant ? ` (${x.variant})` : ""}`, value: x.total })),
+      { label: "Shipping", value: o.shipping },
+      { label: "Total", value: o.total, strong: true },
+      { label: "Payment", value: o.payment },
+    ],
+    cta: o.trackUrl ? { label: "Track my order", url: o.trackUrl } : undefined,
+    after: ["You can track it any time with your order number and this email address or your phone number. Questions? Just reply to this email."],
+    foot: `You're receiving this because you placed an order at ${o.store}.`,
+  });
+  return { to: o.to, subject: `Your ${o.store} order ${o.number} is confirmed`, tag: "order-confirmation", ...l };
+}
+
+export function contactAckMail(store: string, to: string, hours?: string): MailMessage {
+  const l = layout({
+    store, preheader: `${store} received your message.`, heading: "We got your message",
+    lines: [`Thanks for contacting ${store}. We've received your message and will reply as soon as we can${hours ? ` (support hours: ${hours})` : ""}.`],
+    foot: "If you didn't write to us, you can ignore this email.",
+  });
+  // deliberately does NOT quote the sender's text: anyone could otherwise make us mail arbitrary content to any address
+  return { to, subject: `We got your message · ${store}`, tag: "contact-ack", ...l };
 }

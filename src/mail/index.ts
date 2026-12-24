@@ -1,6 +1,14 @@
 import type { Services } from "../services.js";
 
-export interface MailMessage { to: string; subject: string; text: string; html?: string }
+export interface MailMessage {
+  to: string; subject: string; text: string; html?: string;
+  /** Sender display name (usually the shop's name). The address always stays MAIL_FROM's, so SPF/DKIM stay aligned. */
+  fromName?: string;
+  /** Where replies go: the shop's contact address for shopper mail, the shopper for owner notifications. */
+  replyTo?: string;
+  /** Short label for the mail provider's logs (verify, reset, order-confirmation...). */
+  tag?: string;
+}
 export interface OutboxEntry { at: string; to: string; subject: string; text: string }
 
 const OUTBOX_MAX = 20;
@@ -11,6 +19,13 @@ export function devOutbox(): OutboxEntry[] { return outbox.slice().reverse(); }
 export function clearDevOutbox(): void { outbox.length = 0; }
 
 const isDev = (svc: Services) => svc.env.NODE_ENV === "development";
+const cleanEmail = (e?: string) => { const v = (e ?? "").trim(); return /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/.test(v) ? v : ""; };
+/** "Shop name <hello@looqstore.com>": the display name is the shop, the address is always the verified sending address. */
+function fromHeader(mailFrom: string, name?: string): string {
+  const addr = mailFrom.match(/<([^>]+)>/)?.[1] ?? mailFrom.trim();
+  const display = (name ?? mailFrom.replace(/<[^>]*>/, "")).replace(/["<>\r\n\\]/g, "").trim().slice(0, 70);
+  return display ? `"${display}" <${addr}>` : addr;
+}
 const maskEmail = (e: string) => e.replace(/^(.).*(@.*)$/, "$1***$2");
 
 /**
@@ -24,7 +39,12 @@ export async function sendMail(svc: Services, m: MailMessage): Promise<void> {
     const res = await fetch("https://api.resend.com/emails", {
       method: "POST",
       headers: { authorization: `Bearer ${svc.env.RESEND_API_KEY}`, "content-type": "application/json" },
-      body: JSON.stringify({ from: svc.env.MAIL_FROM, to: [m.to], subject: m.subject, text: m.text, ...(m.html ? { html: m.html } : {}) }),
+      body: JSON.stringify({
+        from: fromHeader(svc.env.MAIL_FROM, m.fromName), to: [m.to], subject: m.subject, text: m.text,
+        ...(m.html ? { html: m.html } : {}),
+        ...(cleanEmail(m.replyTo ?? svc.env.MAIL_REPLY_TO) ? { reply_to: cleanEmail(m.replyTo ?? svc.env.MAIL_REPLY_TO) } : {}),
+        ...(m.tag ? { tags: [{ name: "type", value: m.tag.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 256) }] } : {}),
+      }),
     });
     if (!res.ok) throw new Error(`resend responded ${res.status}`);
     return;
