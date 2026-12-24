@@ -68,6 +68,11 @@ assert.equal((await call("POST", "/api/admin/users", { jar: admin.jar, headers: 
 staff = await login("sam@example.com", "staff-password-42");
 const signup = await call("POST", "/api/platform/tenants", { body: { storeName: "Acme Store", email: "owner@acme.test", password: "owner-password-777", name: "Olive Owner" }, ip: "192.0.2.77" });
 assert.equal(signup.status, 201, signup.text);
+{ // the shop only exists once the owner opens the link from the confirmation email
+  const mail = (await call("GET", "/api/dev/outbox?to=owner%40acme.test", { headers: KEY })).json.items[0];
+  const link = mail.text.match(/\/api\/platform\/verify\?token=\S+/)[0];
+  assert.equal((await call("GET", link)).status, 302);
+}
 
 // ---------------------------------------------------------------------------------------------------------------------
 await t("tenant selection: X-Tenant is ignored unless explicitly allowed (cross-tenant access)", async () => {

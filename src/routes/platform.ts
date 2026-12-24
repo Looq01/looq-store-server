@@ -1,17 +1,17 @@
 import { z } from "zod";
 import type { Ctx, Router } from "../http/router.js";
 import { HttpError, conflict, forbidden, notFound } from "../http/errors.js";
-import { cachedJson, json } from "../http/respond.js";
+import { cachedJson, json, redirect } from "../http/respond.js";
 import { background } from "../services.js";
 import { isTrue } from "../env.js";
 import { adminKeyUsable } from "../http/router.js";
-import { hashPassword, safeEqual } from "../crypto/index.js";
+import { hashPassword, randomToken, safeEqual, sha256Hex } from "../crypto/index.js";
 import { getAuthConfig, isGoogleConfigured, requireFullAdmin, saveAuthConfig } from "../auth/guard.js";
 import { revokeAllSessions } from "../auth/session.js";
 import { cleanText, emailSchema, nameSchema, passwordSchema, roleSchema } from "../auth/validate.js";
 import { adminUser, appBase, createUser, linkOrigin, findUserById, issueToken, type UserRow } from "../auth/users.js";
 import { audit } from "../integrations/store.js";
-import { verifyEmailMail } from "../mail/templates.js";
+import { platformConfirmMail } from "../mail/templates.js";
 import { sendMail } from "../mail/index.js";
 import { clearTenantCache, createTenant, normalizeSlug, slugAvailable, suggestSlug, updateTenant, type Tenant } from "../tenancy/tenants.js";
 import { getStorefront } from "../commerce/storefrontConfig.js";
@@ -136,45 +136,102 @@ export function register(r: Router): void {
     return ok(tenantAdminView(next));
   }, { access: "admin", rate: { limit: 30, windowSec: 60, name: "admin-tenant" } });
 
-  /* ---------------- self-serve store creation (only when PLATFORM_SIGNUP=true) ---------------- */
+  /* ---------------- self-serve store creation (only when PLATFORM_SIGNUP=true) ----------------
+   * Two steps, so nobody gets a shop for an address they don't own:
+   *  1. POST /api/platform/tenants stores a PENDING sign-up (hashed password, reserved subdomain, 24 h) and mails a link.
+   *  2. GET  /api/platform/verify?token=... (the link) creates the shop and its verified owner, then sends them to their admin.
+   * Without a mailer (MAILER=console outside development) sign-up is closed: the link could never arrive. */
   const signupOn = (c: Ctx) => { if (!isTrue(c.svc.env.PLATFORM_SIGNUP)) throw notFound("route_not_found", "No such endpoint"); };
+  const mailerReady = (c: Ctx) => (c.svc.env.MAILER ?? "console").toLowerCase() !== "console" || c.svc.env.NODE_ENV === "development";
+  const SIGNUP_TTL = 24 * 3600;
+  const nowSec = () => Math.floor(Date.now() / 1000);
+  const purgeExpired = (c: Ctx) => c.svc.db.run("DELETE FROM platform_signups WHERE expires_at < ?", nowSec());
+  const pendingHolds = async (c: Ctx, slug: string) => !!(await c.svc.db.first("SELECT 1 AS x FROM platform_signups WHERE slug = ? AND expires_at >= ?", slug, nowSec()));
+  const slugFree = async (c: Ctx, slug: string) => (await slugAvailable(c.svc, slug)) && !(await pendingHolds(c, slug));
+  const suggestFree = async (c: Ctx, wanted: string) => {
+    for (let i = 0; i < 5; i++) { const s = await suggestSlug(c.svc, i ? `${wanted}-${i}` : wanted); if (!(await pendingHolds(c, s))) return s; }
+    return suggestSlug(c.svc, `${wanted}-${Date.now().toString(36)}`);
+  };
+  const urlsFor = (c: Ctx, slug: string) => {
+    const storefrontUrl = tpl(c.svc.env.STOREFRONT_URL, slug) || (c.svc.env.BASE_DOMAIN ? `https://${slug}.${c.svc.env.BASE_DOMAIN}` : linkOrigin(c.svc, slug, c.url.origin));
+    return { storefrontUrl, adminUrl: tpl(c.svc.env.ADMIN_URL, slug) || `${storefrontUrl}/admin` };
+  };
 
   r.get("/api/platform/subdomain-check", async (c) => {
     signupOn(c);
     const { name } = c.parse(z.object({ name: z.string().trim().min(1).max(80) }), { name: c.query("name") });
     const slug = normalizeSlug(name);
-    const available = await slugAvailable(c.svc, slug);
-    return ok({ slug, available, suggestion: available ? slug : await suggestSlug(c.svc, name) });
+    const available = await slugFree(c, slug);
+    return ok({ slug, available, suggestion: available ? slug : await suggestFree(c, name) });
   }, { noTenant: true, rate: { limit: 30, windowSec: 60, name: "platform-check" } });
 
   r.post("/api/platform/tenants", async (c) => {
     signupOn(c);
+    if (!mailerReady(c)) throw new HttpError(503, "signup_unavailable", "Sign-up is paused for a moment. Please try again later.");
     const body = await c.body(z.object({
       storeName: z.string().max(200).transform(cleanText).pipe(z.string().min(2).max(80)),
       subdomain: z.string().max(80).optional(),
       email: emailSchema, password: passwordSchema, name: nameSchema,
     }));
+    await purgeExpired(c);
     let slug: string;
     if (body.subdomain?.trim()) {
       slug = normalizeSlug(body.subdomain);
-      if (!(await slugAvailable(c.svc, slug))) throw conflict("subdomain_taken", "That address is taken or reserved", { suggestion: await suggestSlug(c.svc, body.subdomain) });
-    } else slug = await suggestSlug(c.svc, body.storeName);
-    const hash = await hashPassword(body.password);
-    // build the links first: with no trustworthy base URL configured we refuse before creating anything
-    const storefrontUrl = tpl(c.svc.env.STOREFRONT_URL, slug) || (c.svc.env.BASE_DOMAIN ? `https://${slug}.${c.svc.env.BASE_DOMAIN}` : linkOrigin(c.svc, slug, c.url.origin));
-    const adminUrl = tpl(c.svc.env.ADMIN_URL, slug) || `${storefrontUrl}/admin`;
-    let tenant: Tenant;
-    try { tenant = await createTenant(c.svc, slug, body.storeName, { source: { kind: "demo" } }); }
-    catch { throw conflict("subdomain_taken", "That address was just taken, pick another", { suggestion: await suggestSlug(c.svc, slug) }); }
-    // the owner proves their mailbox before the first sign-in (default AuthConfig.requireEmailVerification = true),
-    // unless no real mailer is configured (MAILER=console): then the link could never arrive and the owner would be locked out
-    const canMail = (c.svc.env.MAILER ?? "console").toLowerCase() !== "console";
-    const admin = await createUser(c.svc, tenant.id, { email: body.email, name: body.name, passwordHash: hash, role: "admin", verified: !canMail });
-    if (!admin) { await c.svc.db.run("DELETE FROM tenants WHERE id = ?", tenant.id); clearTenantCache(); throw new HttpError(500, "internal_error", "Could not create the store"); }
-    if (canMail) background(c.svc, "platform-verify-mail", (async () => {
-      const raw = await issueToken(c.svc, tenant.id, admin.id, "verify", 24 * 3600);
-      await sendMail(c.svc, verifyEmailMail(tenant.name, admin.email, admin.name, `${appBase(c.svc, tenant, "admin", adminUrl)}/verify?token=${encodeURIComponent(raw)}`));
-    })());
-    return ok({ tenant: { slug: tenant.slug, name: tenant.name }, storefrontUrl, adminUrl, verificationRequired: canMail }, 201);
+      if (!(await slugFree(c, slug))) throw conflict("subdomain_taken", "That address is taken or reserved", { suggestion: await suggestFree(c, body.subdomain) });
+    } else slug = await suggestFree(c, body.storeName);
+    const { storefrontUrl, adminUrl } = urlsFor(c, slug);
+    const raw = randomToken(32);
+    // one pending sign-up per email: a new attempt replaces the old one (and frees its subdomain)
+    await c.svc.db.run("DELETE FROM platform_signups WHERE email = ?", body.email);
+    try {
+      await c.svc.db.run("INSERT INTO platform_signups (token_hash, slug, store_name, name, email, password_hash, created_at, expires_at) VALUES (?,?,?,?,?,?,?,?)",
+        await sha256Hex(raw), slug, body.storeName, body.name, body.email, await hashPassword(body.password), new Date().toISOString(), nowSec() + SIGNUP_TTL);
+    } catch { throw conflict("subdomain_taken", "That address was just taken, pick another", { suggestion: await suggestFree(c, slug) }); }
+    const api = (c.svc.env.PUBLIC_API_URL || c.url.origin).replace(/\/+$/, "");
+    const link = `${api}/api/platform/verify?token=${encodeURIComponent(raw)}`;
+    background(c.svc, "platform-verify-mail", sendMail(c.svc, { ...platformConfirmMail(body.storeName, body.email, body.name, `${slug}.${c.svc.env.BASE_DOMAIN || new URL(storefrontUrl).host}`, link), fromName: "looq store" }));
+    return ok({ tenant: { slug, name: body.storeName }, storefrontUrl, adminUrl, verificationRequired: true }, 201);
   }, { noTenant: true, rate: { limit: 5, windowSec: 3600, name: "platform-signup" } });
+
+  /* ---------------- contact form on looqstore.com ----------------
+   * The message is e-mailed to the team (CONTACT_TO, comma separated) with the visitor as Reply-To, so a plain reply answers them.
+   * Nothing from the message is stored: only a daily count in platform_stats, for analytics. */
+  r.post("/api/platform/contact", async (c) => {
+    const body = await c.body(z.object({
+      name: z.string().max(200).transform(cleanText).pipe(z.string().min(1).max(80)),
+      email: emailSchema,
+      topic: z.enum(["general", "sales", "support", "partnership", "press"]).default("general"),
+      message: z.string().max(5000).transform((v) => v.replace(/<[^>]*>/g, "").trim()).pipe(z.string().min(10, "Please write a little more").max(4000)),
+      website: z.string().max(200).optional(), // honeypot: real people never fill it
+    }));
+    if (body.website) return ok({ ok: true });
+    const to = (c.svc.env.CONTACT_TO ?? "").split(",").map((x) => x.trim()).filter((x) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(x));
+    if (!to.length || !mailerReady(c)) throw new HttpError(503, "contact_unavailable", `The contact form is resting. Please email ${c.svc.env.MAIL_REPLY_TO || "support@looqstore.com"}.`);
+    const day = new Date().toISOString().slice(0, 10);
+    await c.svc.db.run("INSERT INTO platform_stats (metric, day, n) VALUES (?, ?, 1) ON CONFLICT (metric, day) DO UPDATE SET n = n + 1", `contact:${body.topic}`, day);
+    const text = `New message from the looqstore.com contact form\n\nName: ${body.name}\nEmail: ${body.email}\nTopic: ${body.topic}\n\n${body.message}\n\n--\nReply to this email to answer ${body.name} directly.`;
+    for (const addr of to) await sendMail(c.svc, { to: addr, subject: `[looq store · ${body.topic}] ${body.name}`.slice(0, 150), text, fromName: "looq store contact form", replyTo: body.email, tag: "platform-contact" });
+    return ok({ ok: true });
+  }, { noTenant: true, rate: { limit: 5, windowSec: 3600, name: "platform-contact" }, maxBody: 16 * 1024 });
+
+  r.get("/api/platform/verify", async (c) => {
+    signupOn(c);
+    const site = (c.svc.env.SITE_URL || "https://looqstore.com").replace(/\/+$/, "");
+    const raw = c.query("token") ?? "";
+    const row = raw ? await c.svc.db.first<{ token_hash: string; slug: string; store_name: string; name: string; email: string; password_hash: string; expires_at: number }>(
+      "SELECT * FROM platform_signups WHERE token_hash = ?", await sha256Hex(raw)) : null;
+    if (!row || row.expires_at < nowSec()) {
+      if (row) await c.svc.db.run("DELETE FROM platform_signups WHERE token_hash = ?", row.token_hash);
+      return redirect(`${site}/signup?error=link_expired`);
+    }
+    const { adminUrl } = urlsFor(c, row.slug);
+    let tenant: Tenant;
+    try { tenant = await createTenant(c.svc, row.slug, row.store_name, { source: { kind: "demo" } }); }
+    catch { await c.svc.db.run("DELETE FROM platform_signups WHERE token_hash = ?", row.token_hash); return redirect(`${site}/signup?error=address_taken`); }
+    const admin = await createUser(c.svc, tenant.id, { email: row.email, name: row.name, passwordHash: row.password_hash, role: "admin", verified: true });
+    if (!admin) { await c.svc.db.run("DELETE FROM tenants WHERE id = ?", tenant.id); clearTenantCache(); throw new HttpError(500, "internal_error", "Could not create the store"); }
+    await c.svc.db.run("DELETE FROM platform_signups WHERE token_hash = ?", row.token_hash);
+    await audit(c.svc, tenant.id, admin.id, "admin", "store_created", { via: "platform_signup" });
+    return redirect(`${appBase(c.svc, tenant, "admin", adminUrl)}/login?welcome=1`);
+  }, { noTenant: true, rate: { limit: 20, windowSec: 600, name: "platform-verify" } });
 }

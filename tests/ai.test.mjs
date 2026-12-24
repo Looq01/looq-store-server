@@ -220,7 +220,7 @@ await t("payment tool is refused in AI mode when the flag is on but the source i
 
 await t("daily usage cap returns a graceful message without calling the LLM", async () => {
   installLlm();
-  svc.kv = new MemoryKv();
+  await svc.db.run("DELETE FROM ai_usage"); // the daily counter lives in D1 (KV only allows 1,000 writes a day on the free plan)
   svc.env.AI_DAILY_LIMIT = "2";
   llm.queue.push({ reply: "one" }, { reply: "two" });
   assert.equal((await ask("cheapest headphones")).json.mode, "ai");

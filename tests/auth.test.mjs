@@ -393,6 +393,22 @@ try {
     await call("PUT", "/api/admin/auth", { jar, headers: csrf, body: { requireEmailVerification: true } });
   });
 
+  await t("platform contact form: mails the team, stores only a count, honeypot and validation", async () => {
+    assert.equal((await call("POST", "/api/platform/contact", { body: { name: "Vi", email: "vi@example.com", message: "Hello there, a question about pricing." } })).status, 503); // no CONTACT_TO
+    svc.env.CONTACT_TO = "team1@looq.test, team2@looq.test";
+    const okr = await call("POST", "/api/platform/contact", { body: { name: "Vi", email: "vi@example.com", topic: "sales", message: "Hello there, a question about <b>pricing</b>." } });
+    assert.equal(okr.status, 200, okr.text);
+    const m1 = await outbox("team1@looq.test"), m2 = await outbox("team2@looq.test");
+    assert.equal(m1.length, 1); assert.equal(m2.length, 1);
+    assert.match(m1[0].text, /vi@example\.com/); assert.ok(!m1[0].text.includes("<b>"));
+    assert.equal((await call("POST", "/api/platform/contact", { body: { name: "Bot", email: "b@example.com", message: "spam spam spam spam", website: "x" } })).status, 200);
+    assert.equal((await outbox("team1@looq.test")).length, 1); // honeypot: nothing sent
+    assert.equal((await call("POST", "/api/platform/contact", { body: { name: "Vi", email: "nope", message: "short" } })).status, 422);
+    const row = await svc.db.first("SELECT n FROM platform_stats WHERE metric = 'contact:sales'");
+    assert.equal(row.n, 1);
+    delete svc.env.CONTACT_TO;
+  });
+
   await t("platform self-serve store creation (only when PLATFORM_SIGNUP)", async () => {
     assert.equal((await call("GET", "/api/platform/subdomain-check?name=acme")).status, 404);
     svc.env.PLATFORM_SIGNUP = "true";
@@ -408,12 +424,19 @@ try {
     assert.equal(mk.json.storefrontUrl, "http://acme-store.shop.test"); assert.equal(mk.json.adminUrl, "http://acme-store.admin.test");
     const taken = await call("POST", "/api/platform/tenants", { body: { ...body, subdomain: "acme-store" }, ip });
     assert.equal(taken.status, 409); assert.equal(taken.json.error.code, "subdomain_taken");
+    assert.equal(mk.json.verificationRequired, true);
+    // nothing exists until the email is confirmed: no shop, no owner account
+    assert.equal((await call("GET", "/api/store", { tenant: "acme-store" })).status, 404);
+    assert.equal((await call("POST", "/api/auth/login", { tenant: "acme-store", body: { email: "owner@acme.test", password: body.password } })).status, 404);
     const mails = await outbox("owner@acme.test");
-    assert.match(mails[0].text, /http:\/\/acme-store\.admin\.test\/verify\?token=/);
-    // tenant isolation: the owner doesn't exist on demo; on acme they must verify first
+    const link = mails[0].text.match(/https?:\/\/\S+\/api\/platform\/verify\?token=\S+/)?.[0];
+    assert.ok(link, mails[0].text);
+    assert.equal((await call("GET", "/api/platform/verify?token=nope")).headers.get("location"), "https://looqstore.com/signup?error=link_expired");
+    const v = await call("GET", link.replace(/^https?:\/\/[^/]+/, ""));
+    assert.equal(v.status, 302); assert.equal(v.headers.get("location"), "http://acme-store.admin.test/login?welcome=1");
+    assert.equal((await call("GET", link.replace(/^https?:\/\/[^/]+/, ""))).headers.get("location"), "https://looqstore.com/signup?error=link_expired"); // works once
+    // tenant isolation: the owner doesn't exist on demo
     assert.equal((await call("POST", "/api/auth/login", { body: { email: "owner@acme.test", password: body.password } })).status, 401);
-    assert.equal((await call("POST", "/api/auth/login", { tenant: "acme-store", body: { email: "owner@acme.test", password: body.password } })).json.error.code, "email_not_verified");
-    assert.equal((await call("POST", "/api/auth/verify", { tenant: "acme-store", body: { token: tokenFrom(mails[0]) } })).status, 200);
     const a = {}; const li = await call("POST", "/api/auth/login", { tenant: "acme-store", jar: a, body: { email: "owner@acme.test", password: body.password } });
     assert.equal(li.status, 200); assert.equal(li.json.user.role, "admin");
     assert.equal((await call("GET", "/api/admin/users", { tenant: "acme-store", jar: a })).status, 200);
