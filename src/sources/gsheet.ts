@@ -3,6 +3,7 @@ import type { Order, OrderStatus } from "../contract/index.js";
 import type { Services } from "../services.js";
 import type { Tenant } from "../tenancy/tenants.js";
 import { decryptString, signJwtRS256 } from "../crypto/index.js";
+import { _resetOauthState, dropCachedToken, getConnection, googleSheetsCreds, oauthAccessToken } from "./gsheetOauth.js";
 import { safeRow } from "../catalog/csv.js";
 import {
   MAX_GRID_ROWS, SourceError, serialize,
@@ -43,6 +44,9 @@ export async function getCreds(svc: Services, tenant: Tenant): Promise<SaCreds |
 export async function serviceAccountEmail(svc: Services, tenant: Tenant): Promise<string | null> {
   return (await getCreds(svc, tenant))?.email ?? null;
 }
+
+/** True when this store's sheet is read with the owner's own Google account (Connect Google Sheet) instead of the shared robot. */
+export const usesOauth = (tenant: Tenant): boolean => tenant.config.source.auth === "oauth";
 
 const tokenMem = new Map<string, { token: string; exp: number }>();
 async function accessToken(svc: Services, creds: SaCreds): Promise<string> {
@@ -93,9 +97,15 @@ const q = (tab: string) => `'${tab.replace(/'/g, "''")}'`;
 
 /* ---------------- HTTP ---------------- */
 async function gfetch(svc: Services, tenant: Tenant, url: string, init: RequestInit = {}, retry = true): Promise<any> {
-  const creds = await getCreds(svc, tenant);
-  if (!creds) throw new SourceError("google_not_configured", "Google Sheets access is not configured on this server (missing service account).", 503);
-  const token = await accessToken(svc, creds);
+  const oauth = usesOauth(tenant);
+  let creds: SaCreds | null = null;
+  let token: string;
+  if (oauth) token = await oauthAccessToken(svc, tenant.id);
+  else {
+    creds = await getCreds(svc, tenant);
+    if (!creds) throw new SourceError("google_not_configured", "Google Sheets access is not configured on this server (missing service account).", 503);
+    token = await accessToken(svc, creds);
+  }
   let res: Response;
   try {
     res = await fetch(url, { ...init, headers: { ...(init.headers as Record<string, string>), authorization: `Bearer ${token}`, ...(init.body ? { "content-type": "application/json" } : {}) }, signal: AbortSignal.timeout(20_000) });
@@ -107,9 +117,14 @@ async function gfetch(svc: Services, tenant: Tenant, url: string, init: RequestI
     await new Promise((r) => setTimeout(r, 800));
     return gfetch(svc, tenant, url, init, false);
   }
-  if (res.status === 401) tokenMem.delete(creds.email);
+  if (res.status === 401) {
+    if (creds) tokenMem.delete(creds.email);
+    else { dropCachedToken(tenant.id); if (retry) return gfetch(svc, tenant, url, init, false); }
+  }
   if (res.status === 403 || res.status === 404) {
-    throw new SourceError("sheet_no_access", `Google says the sheet is not accessible. Share the sheet with ${creds.email} as Editor, then press "Check sheet".`, res.status === 404 ? 404 : 403);
+    throw new SourceError("sheet_no_access", creds
+      ? `Google says the sheet is not accessible. Share the sheet with ${creds.email} as Editor, then press "Check sheet".`
+      : "Google says the sheet is not accessible with the connected Google account. Press \"Change sheet\" in Settings → Source and pick it again.", res.status === 404 ? 404 : 403);
   }
   let detail = "";
   try { detail = ((await res.json()) as any)?.error?.message ?? ""; } catch { /* ignore */ }
@@ -146,7 +161,7 @@ function breakerFail(tenantId: string) {
   if (b.fails >= BREAKER_FAILS) { b.openUntil = Date.now() + BREAKER_MS; b.fails = 0; }
   breaker.set(tenantId, b);
 }
-export const _resetGsheetState = () => { breaker.clear(); tokenMem.clear(); ensured.clear(); };
+export const _resetGsheetState = () => { breaker.clear(); tokenMem.clear(); ensured.clear(); _resetOauthState(); };
 
 /* ---------------- read ---------------- */
 async function loadSheet(svc: Services, tenant: Tenant, opts: LoadOpts): Promise<LoadResult> {
@@ -257,6 +272,17 @@ export const gsheetSource: CatalogSource = {
   kind: "gsheet",
   label: "Google Sheet",
   async capabilities(svc, tenant): Promise<SourceWriteInfo> {
+    if (usesOauth(tenant)) {
+      const configured = !!(tenant.config.source.sheetUrl || tenant.config.source.spreadsheetId);
+      if (!googleSheetsCreds(svc) || !(await getConnection(svc, tenant.id))) {
+        return { capabilities: { read: false, write: false, realtime: false, catalogEdit: false }, canWriteOrders: false, reason: "The Google account for this sheet is disconnected. Reconnect it in Settings → Source." };
+      }
+      return {
+        capabilities: { read: configured, write: configured, realtime: configured, catalogEdit: false },
+        canWriteOrders: configured,
+        reason: configured ? undefined : "Connect a Google Sheet to enable checkout.",
+      };
+    }
     const creds = await getCreds(svc, tenant);
     if (!creds) {
       return { capabilities: { read: false, write: false, realtime: false, catalogEdit: false }, canWriteOrders: false, reason: "Google Sheets access is not configured on this server." };
@@ -276,7 +302,7 @@ export const gsheetSource: CatalogSource = {
       return r;
     } catch (e) {
       // access/config errors are the owner's to fix, they do not count as outages
-      if (!(e instanceof SourceError) || !["sheet_no_access", "sheet_not_configured", "tab_not_found", "google_not_configured"].includes(e.code)) breakerFail(tenant.id);
+      if (!(e instanceof SourceError) || !["sheet_no_access", "sheet_not_configured", "tab_not_found", "google_not_configured", "google_reconnect_required"].includes(e.code)) breakerFail(tenant.id);
       throw e;
     }
   },

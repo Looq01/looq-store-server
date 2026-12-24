@@ -9,6 +9,8 @@ export interface SourceConfig {
   sheetUrl?: string;
   spreadsheetId?: string;
   productsTab?: string;
+  /** gsheet only: how the server reaches the sheet. "oauth" = the owner's Google account (drive.file, picked with the Picker); default "service_account" = the sheet is shared with our robot e-mail. */
+  auth?: "oauth" | "service_account";
   fileUrl?: string;
   /** Node only (EC2/dev): local .csv/.xlsx path. */
   filePath?: string;

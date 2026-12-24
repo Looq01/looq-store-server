@@ -1,7 +1,7 @@
 /** Admin: column mapping, source config/validate/template/import, admin product list, and the Google Sheet webhook. */
 import { z } from "zod";
 import { SCHEMA_BY_KEY, mapFromSuggestions, suggestMapping, type ColumnMap, type MappingStatus, type Product, type ProductPage, type ValidationReport } from "../contract/index.js";
-import type { Ctx, Router } from "../http/router.js";
+import type { Ctx, Principal, Router } from "../http/router.js";
 import { HttpError, badRequest, conflict, unavailable } from "../http/errors.js";
 import { json } from "../http/respond.js";
 import { safeEqual } from "../crypto/index.js";
@@ -18,6 +18,7 @@ import { parseSheetUrl, serviceAccountEmail } from "../sources/gsheet.js";
 import { assertPublicHttpsUrl, bodyZ, isPrivateHost, type SourceKind } from "../sources/types.js";
 import { updateTenant, type SourceConfig } from "../tenancy/tenants.js";
 import { background } from "../services.js";
+import { getConnection } from "../sources/gsheetOauth.js";
 import { requireFullAdmin } from "../auth/guard.js";
 import { audit } from "../integrations/store.js";
 import { escapeLike } from "../commerce/util.js";
@@ -96,9 +97,28 @@ function checkPublicUrl(c: Ctx, raw: string, what: string): string {
   return u.toString();
 }
 
-function publicConfig(src: SourceConfig) {
+/** A sheet may belong to ONE store only: the platform's Google account can read every sheet shared with it, so a tenant that learns another's sheet id could otherwise read it and write order rows into it. */
+export async function assertSheetFree(c: Ctx, spreadsheetId: string): Promise<void> {
+  const taken = await c.svc.db.first("SELECT id FROM tenants WHERE id <> ? AND config_json LIKE ? ESCAPE '\\'", c.tenant.id, `%${escapeLike(spreadsheetId)}%`);
+  if (taken) throw new HttpError(409, "sheet_in_use", "That Google Sheet is already connected to another store.");
+}
+
+/** Shared tail of every "point this store at a new source" route (paste a link, or pick a sheet with Google): save, drop a stale column map, reset the catalogue, audit. */
+export async function commitSourceConfig(c: Ctx, me: Principal, next: SourceConfig, identity: string): Promise<SourceConfig> {
+  const prev = c.tenant.config.source;
+  const prevId = prev.kind + (prev.kind === "gsheet" ? `:${prev.spreadsheetId}` : prev.kind === "medusa" ? `:${prev.medusa?.baseUrl}` : prev.filePath ? `:${prev.filePath}` : prev.fileUrl ? `:${prev.fileUrl}` : "");
+  const t = await updateTenant(c.svc, c.tenant, { config: { source: next } });
+  c.tenant = t;
+  if (prevId !== identity) await delDoc(c.svc, t.id, "mapping:current"); // different data: the old column map no longer applies
+  resetCatalog(t.id);
+  await audit(c.svc, t.id, me.via === "key" ? "admin-key" : `user:${me.user.id}`, "admin", "source_config_saved", { kind: next.kind, ...(next.kind === "gsheet" ? { auth: next.auth ?? "service_account" } : {}) });
+  return next;
+}
+
+export function publicConfig(src: SourceConfig) {
   return {
     kind: src.kind,
+    ...(src.kind === "gsheet" ? { auth: src.auth ?? "service_account" } : {}),
     sheetUrl: src.sheetUrl ?? "",
     fileUrl: src.fileUrl ?? "",
     productsTab: src.productsTab ?? "",
@@ -155,7 +175,10 @@ export function register(r: Router): void {
     if (src.productsTab) connection["Tab"] = src.productsTab;
     if (src.medusa?.baseUrl) connection["Medusa"] = src.medusa.baseUrl;
     const email = await serviceAccountEmail(c.svc, c.tenant);
-    if (src.kind === "gsheet" && email) { connection["Service account"] = email; connection["serviceAccountEmail"] = email; }
+    if (src.kind === "gsheet" && src.auth === "oauth") {
+      const g = await getConnection(c.svc, c.tenant.id);
+      connection["Connected via"] = g ? `Google account ${g.googleEmail}`.trim() : "Google account (disconnected: reconnect it)";
+    } else if (src.kind === "gsheet" && email) { connection["Service account"] = email; connection["serviceAccountEmail"] = email; }
     if (snap.error) connection["Last error"] = snap.error;
     if (snap.mirrorNote) connection["Orders"] = snap.mirrorNote;
     return json({ info: await sourceInfo(c.svc, c.tenant), connection, report: snap.report, template: { csv: "/api/admin/source/template?format=csv", xlsx: "/api/admin/source/template?format=xlsx" } });
@@ -176,10 +199,10 @@ export function register(r: Router): void {
     if (b.kind === "gsheet") {
       const p = b.sheetUrl ? parseSheetUrl(b.sheetUrl) : null;
       if (!p || !/^https:\/\/docs\.google\.com\/spreadsheets\//i.test(b.sheetUrl ?? "")) throw new HttpError(422, "bad_sheet_url", "Paste the full link of your Google Sheet (docs.google.com/spreadsheets/d/…).");
-      // the platform's Google account can read every sheet shared with it: a sheet may belong to ONE store only (otherwise a tenant that learns another's sheet id could read it and write order rows into it)
-      const taken = await c.svc.db.first("SELECT id FROM tenants WHERE id <> ? AND config_json LIKE ? ESCAPE '\\'", c.tenant.id, `%${escapeLike(p.spreadsheetId)}%`);
-      if (taken) throw new HttpError(409, "sheet_in_use", "That Google Sheet is already connected to another store.");
+      await assertSheetFree(c, p.spreadsheetId);
       next.sheetUrl = b.sheetUrl; next.spreadsheetId = p.spreadsheetId;
+      // re-saving the SAME sheet (e.g. to change the products tab) must not silently drop the Google-account connection; a different pasted link uses the robot e-mail
+      if (prev.kind === "gsheet" && prev.auth === "oauth" && prev.spreadsheetId === p.spreadsheetId) next.auth = "oauth";
       identity += `:${p.spreadsheetId}`;
     } else if (b.kind === "csv" || b.kind === "excel") {
       if (b.fileUrl) { next.fileUrl = checkPublicUrl(c, b.fileUrl, "File URL"); identity += `:${next.fileUrl}`; }
@@ -190,12 +213,8 @@ export function register(r: Router): void {
       next.medusa = { baseUrl: checkPublicUrl(c, b.medusa.baseUrl, "Medusa URL").replace(/\/+$/, ""), publishableKey: b.medusa.publishableKey };
       identity += `:${next.medusa.baseUrl}`;
     }
-    const prevId = prev.kind + (prev.kind === "gsheet" ? `:${prev.spreadsheetId}` : prev.kind === "medusa" ? `:${prev.medusa?.baseUrl}` : prev.filePath ? `:${prev.filePath}` : prev.fileUrl ? `:${prev.fileUrl}` : "");
-    const t = await updateTenant(c.svc, c.tenant, { config: { source: next } });
-    c.tenant = t;
-    if (prevId !== identity) await delDoc(c.svc, t.id, "mapping:current"); // different data: the old column map no longer applies
-    resetCatalog(t.id);
-    await audit(c.svc, t.id, me.via === "key" ? "admin-key" : `user:${me.user.id}`, "admin", "source_config_saved", { kind: next.kind });
+    await commitSourceConfig(c, me, next, identity);
+    const t = c.tenant;
     const email = await serviceAccountEmail(c.svc, t);
     return json({ ...publicConfig(next), serviceAccountEmail: email ?? undefined });
   }, { access: "admin" });

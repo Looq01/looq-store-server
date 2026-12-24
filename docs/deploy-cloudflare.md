@@ -197,7 +197,8 @@ Use `AI_PROVIDER = "anthropic"` for Claude directly. The same names work for eve
 | Telegram order alerts | secrets `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, var `TELEGRAM_BOT_USERNAME`; then call `setWebhook` as in `docs/telegram.md` | `https://api.looqstore.com/api/integrations/telegram/webhook` |
 | Razorpay | secrets `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET` | webhook `https://api.looqstore.com/webhooks/razorpay` |
 | Google Sheets as the product list | secrets `GOOGLE_SA_EMAIL`, `GOOGLE_SA_PRIVATE_KEY` (service account) | owners share their sheet with that email |
-| Google sign-in | add redirect URI `https://api.looqstore.com/api/auth/google/callback` in Google Cloud | |
+| Google sign-in | add redirect URI `https://api.looqstore.com/api/auth/google/callback` in Google Cloud; secrets `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` make it the platform default for every store | |
+| Connect Google Sheet (OAuth + Picker) | secrets `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`; var `GOOGLE_PICKER_API_KEY`; redirect URI `https://api.looqstore.com/api/google/sheets/callback`; run migration 0009 | see [google-sheets.md](google-sheets.md) |
 
 The 10-minute cron in `wrangler.toml` sends the Telegram daily summaries; it costs nothing noticeable.
 

@@ -29,6 +29,8 @@ export interface Env {
   COOKIE_SECURE?: string;
   /** Public URL of this API (used in email links + OAuth callback), e.g. https://api.looqstore.app */
   PUBLIC_API_URL?: string;
+  SITE_URL?: string;
+  CONTACT_TO?: string; // comma-separated team inboxes for the looqstore.com contact form // marketing site, e.g. https://looqstore.com (sign-up link errors land here)
   /** Public URL of the storefront for email links; {slug} is replaced by the tenant slug. */
   STOREFRONT_URL?: string;
   /** Public URL of the admin app; {slug} replaced. */
@@ -46,10 +48,18 @@ export interface Env {
   MAILER?: string; // console (default) | resend
   RESEND_API_KEY?: string;
   MAIL_FROM?: string;
+  MAIL_REPLY_TO?: string; // default reply-to for platform mail (e.g. support@looqstore.com)
 
   // google (platform-level service account used for Sheets; share the sheet with its email)
   GOOGLE_SA_EMAIL?: string;
   GOOGLE_SA_PRIVATE_KEY?: string; // PEM, \n escapes allowed
+  /** Platform-wide Google OAuth client: "Connect Google Sheet" (drive.file) and, unless a store brings its own, Google sign-in. */
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
+  /** Browser API key for the Google Picker (public by design; restrict it to your domains in Google Cloud). */
+  GOOGLE_PICKER_API_KEY?: string;
+  /** Google Cloud project NUMBER (Picker appId). Optional: defaults to the digits before the first "-" of GOOGLE_CLIENT_ID. */
+  GOOGLE_PROJECT_NUMBER?: string;
   GSHEET_WEBHOOK_SECRET?: string;
   GSHEET_POLL_SECONDS?: string;
 

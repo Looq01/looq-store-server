@@ -94,6 +94,27 @@ export async function decryptString(secret: string, packed: string): Promise<str
   return dec.decode(pt);
 }
 
+/* ---------- purpose-bound AES-GCM (HKDF-SHA256 key per purpose, optional AAD) ---------- */
+async function hkdfAesKey(secret: string, purpose: string): Promise<CryptoKey> {
+  const base = await crypto.subtle.importKey("raw", enc.encode(secret), "HKDF", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey(
+    { name: "HKDF", hash: "SHA-256", salt: enc.encode("looq-store/hkdf/v1"), info: enc.encode(purpose) },
+    base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+}
+/** Encrypts `plain` under a key derived from `secret` for `purpose`. `aad` (e.g. the tenant id) is authenticated: a ciphertext copied to another row/tenant fails to decrypt. */
+export async function sealString(secret: string, purpose: string, aad: string, plain: string): Promise<string> {
+  const iv = new Uint8Array(12);
+  crypto.getRandomValues(iv);
+  const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv: iv as BufferSource, additionalData: enc.encode(aad) as BufferSource }, await hkdfAesKey(secret, purpose), enc.encode(plain));
+  return `v2.${toB64Url(iv)}.${toB64Url(ct)}`;
+}
+export async function openString(secret: string, purpose: string, aad: string, packed: string): Promise<string> {
+  const [v, iv, ct] = packed.split(".");
+  if (v !== "v2" || !iv || !ct) throw new Error("bad ciphertext");
+  const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: fromB64Url(iv) as BufferSource, additionalData: enc.encode(aad) as BufferSource }, await hkdfAesKey(secret, purpose), fromB64Url(ct) as BufferSource);
+  return dec.decode(pt);
+}
+
 /* ---------- signed, expiring tokens (stateless) ---------- */
 export async function signToken(secret: string, payload: Record<string, unknown>, ttlSeconds: number): Promise<string> {
   const body = toB64Url(enc.encode(JSON.stringify({ ...payload, exp: Math.floor(Date.now() / 1000) + ttlSeconds })));

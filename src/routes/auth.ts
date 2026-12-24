@@ -38,7 +38,7 @@ const linkFor = (c: Ctx, tenant: Tenant, role: string, path: string, token: stri
 
 /** Fire-and-forget so the response time doesn't reveal whether a mail was sent. */
 function mailLater(c: Ctx, label: string, job: () => Promise<MailMessage | null>) {
-  background(c.svc, label, (async () => { const m = await job(); if (m) await sendMail(c.svc, m); })());
+  background(c.svc, label, (async () => { const m = await job(); if (m) await sendMail(c.svc, { fromName: c.tenant.name, ...m }); })());
 }
 const sendVerification = (c: Ctx, u: UserRow) =>
   mailLater(c, "verify-mail", async () => verifyEmailMail(c.tenant.name, u.email, u.name, linkFor(c, c.tenant, "customer", "/verify", await issueToken(c.svc, c.tenant.id, u.id, "verify", VERIFY_TTL))));
