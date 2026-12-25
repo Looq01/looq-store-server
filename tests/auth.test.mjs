@@ -20,18 +20,27 @@ const realLog = console.log; console.log = () => {};   // mute the console maile
 const realErr = console.error; console.error = () => {};
 
 let ipN = 0;
-async function call(method, path, { body, headers = {}, jar, ip, tenant } = {}) {
+async function call(method, path, { body, headers = {}, jar, ip, tenant, origin = "http://localhost" } = {}) {
   const h = { "x-forwarded-for": ip ?? `10.1.${Math.floor(ipN / 250)}.${ipN++ % 250}`, ...headers };
   if (body !== undefined) h["content-type"] = "application/json";
   if (jar && Object.keys(jar).length) h.cookie = Object.entries(jar).map(([k, v]) => `${k}=${v}`).join("; ");
   if (tenant) h["x-tenant"] = tenant;
-  const res = await handle(new Request(`http://localhost${path}`, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body), redirect: "manual" }), svc);
+  const res = await handle(new Request(`${origin}${path}`, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body), redirect: "manual" }), svc);
   await flush();
   const text = await res.text();
   let j = null; try { j = text ? JSON.parse(text) : null; } catch { /* not json */ }
   const setCookies = res.headers.getSetCookie?.() ?? [];
   if (jar) for (const sc of setCookies) { const [kv] = sc.split(";"); const i = kv.indexOf("="); const k = kv.slice(0, i), v = decodeURIComponent(kv.slice(i + 1)); if (/Max-Age=0/i.test(sc)) delete jar[k]; else jar[k] = v; }
   return { status: res.status, json: j, text, headers: res.headers, setCookies };
+}
+/** Google returns to the API host; the server hands the callback to the shop's own host, where it finishes. */
+async function gcall(path, opts = {}) {
+  const first = await call("GET", path, opts);
+  const loc = first.status === 302 ? first.headers.get("location") ?? "" : "";
+  if (!/\/api\/auth\/google\/callback\?/.test(loc)) return first;
+  const u = new URL(loc);
+  assert.ok(u.host.endsWith(".shop.test") || u.host.endsWith(".admin.test"), `hand-over goes to the shop host, got ${u.host}`);
+  return call("GET", u.pathname + u.search, { ...opts, origin: u.origin });
 }
 const outbox = async (to) => (await call("GET", `/api/dev/outbox${to ? `?to=${encodeURIComponent(to)}` : ""}`, { headers: { "x-admin-key": svc.env.ADMIN_KEY } })).json.items;
 const tokenFrom = (m) => decodeURIComponent(m.text.match(/token=([^\s&]+)/)[1]);
@@ -316,7 +325,7 @@ try {
       // happy path (new account)
       let s = await start();
       nextClaims = claims(s.nonce);
-      let cb = await call("GET", `/api/auth/google/callback?code=abc&state=${s.state}`, { jar: s.jar });
+      let cb = await gcall(`/api/auth/google/callback?code=abc&state=${s.state}`, { jar: s.jar });
       assert.equal(cb.status, 302, cb.text);
       assert.equal(cb.headers.get("location"), "http://demo.shop.test/account/orders");
       assert.ok(s.jar.ls_session);
@@ -326,18 +335,18 @@ try {
       const me = await call("GET", "/api/auth/me", { jar: s.jar });
       assert.equal(me.json.user.email, "gina@example.com"); assert.equal(me.json.user.provider, "google"); assert.equal(me.json.user.emailVerified, true);
       // state is single-use
-      assert.equal((await call("GET", `/api/auth/google/callback?code=abc&state=${s.state}`, { jar: s.jar })).status, 400);
+      assert.equal((await gcall(`/api/auth/google/callback?code=abc&state=${s.state}`, { jar: s.jar })).status, 400);
 
       // admin app redirect gets ?signin=google; open redirects are neutralised
       s = await start("redirect=//evil.example&app=admin");
       nextClaims = claims(s.nonce);
-      cb = await call("GET", `/api/auth/google/callback?code=abc&state=${s.state}`, { jar: s.jar });
+      cb = await gcall(`/api/auth/google/callback?code=abc&state=${s.state}`, { jar: s.jar });
       assert.equal(cb.headers.get("location"), "http://demo.admin.test/?signin=google");
 
       // links to an existing VERIFIED password account by email
       s = await start("");
       nextClaims = claims(s.nonce, { sub: "g-sub-2", email: "carl@example.com", name: "Carl" });
-      cb = await call("GET", `/api/auth/google/callback?code=abc&state=${s.state}`, { jar: s.jar });
+      cb = await gcall(`/api/auth/google/callback?code=abc&state=${s.state}`, { jar: s.jar });
       assert.equal(cb.status, 302); assert.ok(s.jar.ls_session);
       assert.equal((await call("GET", "/api/auth/me", { jar: s.jar })).json.user.name, "Carl B");
       assert.equal((await db.first("SELECT google_sub FROM users WHERE email = 'carl@example.com'")).google_sub, "g-sub-2");
@@ -346,7 +355,7 @@ try {
       await call("POST", "/api/auth/register", { body: { name: "Dan", email: "dan@example.com", password: PW } });
       s = await start("");
       nextClaims = claims(s.nonce, { sub: "g-sub-3", email: "dan@example.com" });
-      await call("GET", `/api/auth/google/callback?code=abc&state=${s.state}`, { jar: s.jar });
+      await gcall(`/api/auth/google/callback?code=abc&state=${s.state}`, { jar: s.jar });
       assert.ok(s.jar.ls_session);
       assert.equal((await db.first("SELECT password_hash FROM users WHERE email = 'dan@example.com'")).password_hash, null);
 
@@ -355,7 +364,7 @@ try {
         const q = await start("");
         nextClaims = claims(q.nonce, mut());
         if (jarMut) jarMut(q.jar);
-        const r = await call("GET", `/api/auth/google/callback?code=abc&state=${q.state}`, { jar: q.jar });
+        const r = await gcall(`/api/auth/google/callback?code=abc&state=${q.state}`, { jar: q.jar });
         assert.equal(r.status, 302, label);
         assert.match(r.headers.get("location"), /\/login\?error=google_/, label);
         assert.ok(!q.jar.ls_session, label);
@@ -371,9 +380,41 @@ try {
       s = await start("");
       nextClaims = claims(s.nonce, { sub: "g-sub-x" });
       tamper = true;
-      cb = await call("GET", `/api/auth/google/callback?code=abc&state=${s.state}`, { jar: s.jar });
+      cb = await gcall(`/api/auth/google/callback?code=abc&state=${s.state}`, { jar: s.jar });
       tamper = false;
       assert.match(cb.headers.get("location"), /error=google_failed/); assert.ok(!s.jar.ls_session);
+
+      // sign-up with Google on looqstore.com: creates the shop + a verified owner, then hands the sign-in to the shop host
+      Object.assign(svc.env, { PLATFORM_SIGNUP: "true", GOOGLE_CLIENT_ID: CLIENT, GOOGLE_CLIENT_SECRET: "PLATFORM-SECRET" });
+      try {
+        const pj = {};
+        const ps = await call("GET", "/api/platform/google/start?store=Gina%20Goods&subdomain=gina-goods", { jar: pj });
+        assert.equal(ps.status, 302, ps.text);
+        const g = new URL(ps.headers.get("location"));
+        assert.equal(g.origin + g.pathname, "https://accounts.google.com/o/oauth2/v2/auth");
+        assert.equal(g.searchParams.get("redirect_uri"), "http://api.test/api/auth/google/callback");
+        const pstate = g.searchParams.get("state");
+        assert.ok(pstate.startsWith("pg~")); assert.ok(pj.ls_oauth);
+        assert.ok(!g.toString().includes(pj.ls_oauth.split(".")[1]), "PKCE verifier never travels in a URL");
+        nextClaims = claims(g.searchParams.get("nonce"), { sub: "g-sub-owner", email: "owner@gina.test", name: "Gina Owner" });
+        const pcb = `/api/auth/google/callback?code=abc&state=${encodeURIComponent(pstate)}`;
+        assert.match((await call("GET", pcb)).headers.get("location"), /signup_error=google_failed/, "needs the browser cookie");
+        const done = await call("GET", pcb, { jar: pj });
+        assert.equal(done.status, 302, done.text);
+        const h = new URL(done.headers.get("location"));
+        assert.equal(h.origin + h.pathname, "http://gina-goods.admin.test/api/auth/handoff");
+        assert.equal(tokenCalls.at(-1).client_secret, "PLATFORM-SECRET");
+        const hj = {};
+        const ho = await call("GET", h.pathname + h.search, { jar: hj, origin: h.origin, tenant: "gina-goods" });
+        assert.equal(ho.headers.get("location"), "http://gina-goods.admin.test/?welcome=1&signin=google");
+        assert.ok(hj.ls_session);
+        const owner = (await call("GET", "/api/auth/me", { jar: hj, tenant: "gina-goods" })).json.user;
+        assert.equal(owner.email, "owner@gina.test"); assert.equal(owner.role, "admin"); assert.equal(owner.emailVerified, true);
+        // the hand-over link is single-use and bound to its shop
+        assert.match((await call("GET", h.pathname + h.search, { origin: h.origin, tenant: "gina-goods" })).headers.get("location"), /error=link_expired/);
+        // the address is now taken
+        assert.match((await call("GET", "/api/platform/google/start?store=Gina%20Goods&subdomain=gina-goods")).headers.get("location"), /signup_error=address_taken/);
+      } finally { for (const k of ["PLATFORM_SIGNUP", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"]) delete svc.env[k]; }
     } finally { globalThis.fetch = realFetch; }
     // turning it off hides it
     assert.equal((await call("GET", "/api/auth/google/start")).status, 302);

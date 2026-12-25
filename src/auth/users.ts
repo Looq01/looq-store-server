@@ -50,7 +50,7 @@ export async function createUser(svc: Services, tenantId: string, u: NewUser): P
 }
 
 /* ---------- one-time tokens (only the sha256 is stored) ---------- */
-export type TokenKind = "verify" | "reset" | "oauth";
+export type TokenKind = "verify" | "reset" | "oauth" | "handoff";
 export interface TokenRow { tenantId: string; userId: string | null; data: Record<string, any> }
 
 export async function storeToken(svc: Services, tenantId: string, userId: string | null, kind: TokenKind, raw: string, ttlSec: number, data?: unknown): Promise<void> {

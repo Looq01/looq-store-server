@@ -2,13 +2,14 @@ import { z } from "zod";
 import type { Ctx, Router } from "../http/router.js";
 import { rateLimit } from "../http/router.js";
 import { HttpError, badRequest, forbidden, notFound } from "../http/errors.js";
-import { json } from "../http/respond.js";
+import { json, redirect } from "../http/respond.js";
 import { background } from "../services.js";
 import { dummyVerify, hashPassword, safeEqual, sha256Hex, verifyPassword } from "../crypto/index.js";
 import { createSession, revokeAllSessions, revokeSession, SESSION_TTL_SECONDS } from "../auth/session.js";
 import { serializeCookie } from "../http/cookies.js";
 import { getAuthConfig, isGoogleConfigured } from "../auth/guard.js";
 import { googleCallback, googleStart } from "../auth/google.js";
+import { platformGoogleStart } from "../auth/platformGoogle.js";
 import { emailSchema, MIN_PASSWORD, nameSchema, passwordSchema, phoneSchema, tokenSchema } from "../auth/validate.js";
 import {
   appBase, appFor, linkOrigin, clearSessionCookies, cookieBase, consumeToken, createUser, findUserByEmail, findUserById, issueToken, nowSec, publicUser,
@@ -215,6 +216,22 @@ export function register(r: Router): void {
 
   r.get("/api/auth/google/start", googleStart, { rate: { limit: 30, windowSec: 300, name: "auth-google-start" } });
   r.get("/api/auth/google/callback", googleCallback, { noTenant: true, rate: { limit: 30, windowSec: 300, name: "auth-google-cb" } });
+  r.get("/api/platform/google/start", platformGoogleStart, { noTenant: true, rate: { limit: 10, windowSec: 600, name: "platform-google-start" } });
+
+  /** One-time sign-in hand-over from the API host to this shop's host (used right after a Google sign-up on looqstore.com). */
+  r.get("/api/auth/handoff", async (c) => {
+    const raw = c.query("token") ?? "";
+    const tok = raw.length >= 20 && raw.length <= 200 ? await consumeToken(c.svc, "handoff", raw, c.tenant.id) : null;
+    const admin = appBase(c.svc, c.tenant, "admin", "");
+    if (!tok?.userId) return redirect(`${admin}/login?error=link_expired`, 302, { "cache-control": "no-store" });
+    const user = await findUserById(c.svc, c.tenant.id, tok.userId);
+    if (!user || user.disabled) return redirect(`${admin}/login?error=link_expired`, 302, { "cache-control": "no-store" });
+    const old = c.cookies["ls_session"];
+    if (old) await revokeSession(c.svc, await sha256Hex(old));
+    const s = await createSession(c.svc, c.tenant.id, user.id);
+    setSessionCookies(c, s.token, s.csrf);
+    return redirect(`${admin}/?welcome=1&signin=google`, 302, { "cache-control": "no-store" });
+  }, { rate: { limit: 20, windowSec: 300, name: "auth-handoff" } });
 
   /** Development-only mail inspection for smoke tests. 404 everywhere else; also needs the admin key. */
   r.get("/api/dev/outbox", async (c) => {

@@ -14,7 +14,7 @@ const AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
 const JWKS_URL = "https://www.googleapis.com/oauth2/v3/certs";
 const JWKS_KEY = "google:jwks";
-const BIND_COOKIE = "ls_oauth";
+export const BIND_COOKIE = "ls_oauth";
 
 export function googleRedirectUri(c: Ctx, slug: string): string {
   const base = (c.svc.env.PUBLIC_API_URL || c.url.origin).replace(/\{slug\}/g, slug).replace(/\/+$/, "");
@@ -59,6 +59,37 @@ export async function verifyGoogleIdToken(svc: Services, idToken: string, client
   return { sub: claims.sub, email: String(claims.email).trim().toLowerCase(), name: typeof claims.name === "string" ? claims.name : undefined, email_verified: true };
 }
 
+export const PLATFORM_STATE_PREFIX = "pg~";
+
+/** Trades an authorization code for a verified ID token. Throws on any problem. */
+export async function exchangeGoogleCode(c: Ctx, creds: { clientId: string; clientSecret: string }, code: string, redirectUri: string, verifier: string, nonce: string): Promise<GoogleClaims> {
+  const res = await fetch(TOKEN_URL, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ code, client_id: creds.clientId, client_secret: creds.clientSecret, redirect_uri: redirectUri, grant_type: "authorization_code", code_verifier: verifier }),
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!res.ok) throw new Error(`token endpoint ${res.status}`);
+  const body = (await res.json()) as { id_token?: string };
+  if (!body.id_token) throw new Error("no id_token");
+  return verifyGoogleIdToken(c.svc, body.id_token, creds.clientId, nonce);
+}
+
+/** The shop origin this sign-in started on, when the callback arrived somewhere else; null when already there.
+ *  Reads the stored flow without using it up: the shop host consumes it. */
+async function shopHostFor(c: Ctx, state: string): Promise<string | null> {
+  const row = await c.svc.db.first<{ tenant_id: string; data_json: string | null }>(
+    "SELECT tenant_id, data_json FROM one_time_tokens WHERE id_hash = ? AND kind = 'oauth' AND used_at IS NULL AND expires_at > ?", await sha256Hex(state), nowSec());
+  if (!row) return null;
+  const tenant = await tenantById(c.svc, row.tenant_id);
+  if (!tenant) return null;
+  let app: AppKind = "storefront";
+  try { if (row.data_json && JSON.parse(row.data_json).app === "admin") app = "admin"; } catch { /* storefront */ }
+  const base = appBase(c.svc, tenant, app, "");
+  if (!base) return null;
+  try { return new URL(base).host === c.url.host ? null : new URL(base).origin; } catch { return null; }
+}
+
 /** GET /api/auth/google/start?redirect=/path[&app=admin] */
 export async function googleStart(c: Ctx): Promise<Response> {
   const cfg = await getAuthConfig(c.svc, c.tenant);
@@ -80,7 +111,13 @@ export async function googleStart(c: Ctx): Promise<Response> {
 export async function googleCallback(c: Ctx): Promise<Response> {
   const state = c.query("state") ?? "";
   const code = c.query("code") ?? "";
+  // sign-up from looqstore.com: no shop exists yet, so the flow carries a signed state instead of a stored token
+  if (state.startsWith(PLATFORM_STATE_PREFIX)) return (await import("./platformGoogle.js")).platformGoogleCallback(c);
   const clearBind = serializeCookie(BIND_COOKIE, "", { ...cookieBase(c.svc), httpOnly: true, sameSite: "Lax", maxAge: 0 });
+  // Google always returns to the one registered address (PUBLIC_API_URL). The browser-binding cookie and the session
+  // cookies live on the shop's own host, so hand the untouched callback over to that host and finish there.
+  const handTo = state.length >= 20 && state.length <= 200 ? await shopHostFor(c, state) : null;
+  if (handTo) return redirect(`${handTo}/api/auth/google/callback${c.url.search}`, 302, { "cache-control": "no-store" });
   const tok = state.length >= 20 && state.length <= 200 ? await consumeToken(c.svc, "oauth", state) : null;
   if (!tok) throw new HttpError(400, "invalid_state", "This sign-in link is invalid or has expired. Please start again.", undefined, { "set-cookie": clearBind });
   const tenant = await tenantById(c.svc, tok.tenantId);
@@ -99,19 +136,7 @@ export async function googleCallback(c: Ctx): Promise<Response> {
 
   let claims: GoogleClaims;
   try {
-    const res = await fetch(TOKEN_URL, {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        code, client_id: creds.clientId, client_secret: creds.clientSecret, redirect_uri: googleRedirectUri(c, tenant.slug),
-        grant_type: "authorization_code", code_verifier: String(tok.data.verifier ?? ""),
-      }),
-      signal: AbortSignal.timeout(10000),
-    });
-    if (!res.ok) throw new Error(`token endpoint ${res.status}`);
-    const body = (await res.json()) as { id_token?: string };
-    if (!body.id_token) throw new Error("no id_token");
-    claims = await verifyGoogleIdToken(c.svc, body.id_token, creds.clientId, String(tok.data.nonce ?? ""));
+    claims = await exchangeGoogleCode(c, creds, code, googleRedirectUri(c, tenant.slug), String(tok.data.verifier ?? ""), String(tok.data.nonce ?? ""));
   } catch (e) {
     console.error("[auth] google sign-in failed:", e instanceof Error ? e.message : "error");
     return failTo("google_failed");
