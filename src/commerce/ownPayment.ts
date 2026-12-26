@@ -11,7 +11,7 @@ import { hmacHex, safeEqual } from "../crypto/index.js";
 import { createRazorpayOrder, verifyRazorpayWebhook } from "./payments.js";
 import { getStorefront, saveStorefront } from "./storefrontConfig.js";
 import { isGateway, loadOwnSecrets, saveOwnSecrets, type GatewayProvider } from "./ownPaymentStore.js";
-import { getOrderRow, logOrderEvent, markPaid, markPaymentFailed } from "./orders.js";
+import { ORDER_COLUMNS, getOrderRow, logOrderEvent, markPaid, markPaymentFailed } from "./orders.js";
 
 export const STRIPE_TOLERANCE_SEC = 300;
 const notConfigured = (p: string) => unavailable("payment_not_configured", `${p === "stripe" ? "Stripe" : "Razorpay"} is not configured for this store yet`);
@@ -97,6 +97,28 @@ export async function createOwnStripeSession(svc: Services, tenant: Tenant, o: {
   const j = (await res.json().catch(() => null)) as { id?: string; url?: string } | null;
   if (!j?.id || typeof j.url !== "string" || !j.url.startsWith("https://")) throw unavailable("payment_gateway_unavailable", "The payment provider returned an unexpected answer.");
   return { provider: "stripe", gatewayOrderId: j.id, url: j.url };
+}
+
+/* ------------------------------ checkout proof (Razorpay Standard Checkout) ------------------------------ */
+/**
+ * POST /api/orders/own-payment/verify. The checkout handler hands over razorpay_order_id, razorpay_payment_id and razorpay_signature;
+ * the signature is HMAC_SHA256(order_id + "|" + payment_id) with the OWNER's key secret. Only a match marks the order paid, so a
+ * shopper can't fake a payment; the owner's webhook (handleTenantPaymentWebhook) stays the backstop when the browser never reports back.
+ */
+export async function verifyOwnRazorpayPayment(svc: Services, tenant: Tenant, b: { ref: string; razorpay_order_id: string; razorpay_payment_id: string; razorpay_signature: string }): Promise<{ paid: true; orderNumber: string }> {
+  const { secretKey } = await loadOwnSecrets(svc, tenant.id, "razorpay");
+  if (!secretKey || (await getStorefront(svc, tenant)).orderModes.ownPayment.provider !== "razorpay") throw notConfigured("razorpay");
+  const row = await svc.db.first<any>(`SELECT ${ORDER_COLUMNS} FROM orders WHERE tenant_id = ? AND idempotency_key = ?`, tenant.id, `chat:${b.ref}`);
+  const own = row ? ((JSON.parse(row.data_json) as { own?: OwnData }).own ?? {}) : {};
+  if (!row || row.payment_method !== "own_razorpay" || own.provider !== "razorpay" || own.gatewayOrderId !== b.razorpay_order_id)
+    throw new HttpError(404, "order_not_found", "We couldn't find that order");
+  const expected = await hmacHex(secretKey, `${b.razorpay_order_id}|${b.razorpay_payment_id}`);
+  if (!safeEqual(expected, b.razorpay_signature.trim().toLowerCase())) {
+    await logOrderEvent(svc, tenant.id, row.id, "payment", "own-razorpay", { note: "Checkout reported a payment whose signature did not match: not marked paid" });
+    throw new HttpError(400, "invalid_signature", "We couldn't confirm this payment. If money left your account, contact the store with your payment id.");
+  }
+  await markPaid(svc, tenant, row.id, { ref: b.razorpay_payment_id.slice(0, 120), actor: "own-razorpay" }); // idempotent with the webhook
+  return { paid: true, orderNumber: row.number };
 }
 
 /* ------------------------------ webhook signatures ------------------------------ */

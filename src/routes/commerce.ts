@@ -12,7 +12,8 @@ import { MAX_CART_LINES, MAX_QTY_PER_LINE, loadCart, priceCart, saveCart } from 
 import { CheckoutSchema, placeOrder, requestFingerprint } from "../commerce/checkout.js";
 import { findByIdempotency, getOrderRow, listOrders, logOrderEvent, lookupOrder, markPaid, markPaymentFailed, orderToken, rowToOrder, toPublicOrder, verifyOrderToken } from "../commerce/orders.js";
 import { ChatOrderSchema, OwnPaymentOrderSchema, placeChatOrder, placeOwnPaymentOrder } from "../commerce/chatOrders.js";
-import { handleTenantPaymentWebhook } from "../commerce/ownPayment.js";
+import { handleTenantPaymentWebhook, verifyOwnRazorpayPayment } from "../commerce/ownPayment.js";
+import { assertShopOpen, handleBillingWebhook } from "../billing/index.js";
 import { isGateway } from "../commerce/ownPaymentStore.js";
 import { assertAiMayPay, isAiActor, razorpayWebhookSecret, razorpayConfigured, verifyRazorpayPayment, verifyRazorpayWebhook } from "../commerce/payments.js";
 import { clampInt } from "../commerce/util.js";
@@ -118,6 +119,7 @@ export function register(r: Router): void {
       }
     }
     const cart = await loadCart(c);
+    await assertShopOpen(c.svc, c.tenant);
     const res = await placeOrder(c.svc, c.tenant, {
       lines: cart.lines, input: body, userId: await sessionUserId(c), idempotencyKey: idemKey, requestHash,
       actor: isAiActor(c, body.actor) ? "ai" : "customer",
@@ -167,6 +169,12 @@ export function register(r: Router): void {
     return ok({ order: toPublicOrder(res ? res.order : rowToOrder(row)) });
   }, { rate: { limit: 20, windowSec: 600, name: "rzp-verify" }, maxBody: 4096 });
 
+  // Hosted-plan billing (shop owners paying looq store). Its own keys and its own webhook URL, see src/billing.
+  r.post("/webhooks/billing/razorpay", async (c) => {
+    const raw = await c.text(256 * 1024);
+    return json(await handleBillingWebhook(c.svc, raw, c.header("x-razorpay-signature") ?? "", c.header("x-razorpay-event-id") ?? ""), 200, NO_STORE);
+  }, { noTenant: true, noCsrf: true, rate: { limit: 300, windowSec: 60, name: "billing-webhook" }, maxBody: 256 * 1024 });
+
   r.post("/webhooks/razorpay", async (c) => {
     const secret = razorpayWebhookSecret(c.svc);
     if (!razorpayConfigured(c.svc) || !secret) throw unavailable("payment_not_configured", "Razorpay webhooks are not configured on this server");
@@ -202,6 +210,7 @@ export function register(r: Router): void {
   r.post("/api/orders/chat", async (c) => {
     const b = await bodyZ(c, ChatOrderSchema, 8 * 1024);
     await rateLimit(c.svc, "chat-order-tenant", c.tenant.id, 300, 3600);
+    await assertShopOpen(c.svc, c.tenant);
     const res = await placeChatOrder(c.svc, c.tenant, b);
     return ok({ ref: b.ref, orderNumber: res.order.number, token: res.token, total: res.order.total, currency: res.order.currency }, res.replay ? 200 : 201, res.replay ? { "idempotent-replay": "true" } : {});
   }, { rate: { limit: 10, windowSec: 60, name: "chat-order" }, maxBody: 8 * 1024 });
@@ -209,12 +218,23 @@ export function register(r: Router): void {
   r.post("/api/orders/own-payment", async (c) => {
     const b = await bodyZ(c, OwnPaymentOrderSchema, 8 * 1024);
     await rateLimit(c.svc, "own-payment-tenant", c.tenant.id, 300, 3600);
+    await assertShopOpen(c.svc, c.tenant);
     const res = await placeOwnPaymentOrder(c.svc, c.tenant, b, { origin: c.header("origin"), requestOrigin: c.url.origin });
     const o = res.own;
     const common = { ref: b.ref, orderNumber: res.order.number, token: res.token, total: res.order.total, currency: res.order.currency, provider: o?.provider };
     const payment = o?.provider === "stripe" ? { url: o.url, sessionId: o.gatewayOrderId } : { keyId: res.keyId, razorpayOrderId: o?.gatewayOrderId, amount: o?.amount };
     return ok({ ...common, ...payment }, res.replay ? 200 : 201, res.replay ? { "idempotent-replay": "true" } : {});
   }, { rate: { limit: 10, windowSec: 60, name: "own-payment" }, maxBody: 8 * 1024 });
+
+  r.post("/api/orders/own-payment/verify", async (c) => {
+    const b = await bodyZ(c, z.object({
+      ref: z.string().trim().min(4).max(80),
+      razorpay_order_id: z.string().trim().regex(/^order_[A-Za-z0-9]{3,40}$/, "razorpay_order_id is missing or invalid"),
+      razorpay_payment_id: z.string().trim().regex(/^pay_[A-Za-z0-9]{6,40}$/, "razorpay_payment_id is missing or invalid"),
+      razorpay_signature: z.string().trim().regex(/^[A-Fa-f0-9]{64}$/, "razorpay_signature is missing or invalid"),
+    }), 4096);
+    return ok(await verifyOwnRazorpayPayment(c.svc, c.tenant, b), 200, NO_STORE);
+  }, { rate: { limit: 20, windowSec: 60, name: "own-payment-verify" }, maxBody: 4096 });
 
   // The owner configures this URL in their own Razorpay / Stripe dashboard. Authenticated by the owner's webhook secret, not by a session.
   r.post("/webhooks/tenant-payments/:tenantId/:provider", async (c) => {

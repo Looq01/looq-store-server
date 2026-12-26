@@ -333,6 +333,26 @@ try {
     await bad({ provider: "razorpay", webhookSecret: S.rzpHook });
   });
 
+  await t("own-payment Razorpay checkout proof: owner's-secret signature marks paid once; forged or foreign proofs don't", async () => {
+    assert.equal((await putCfg({ ownPayment: { enabled: true, provider: "razorpay", publishableKey: "rzp_test_ABCDEF123456" } })).status, 200);
+    const body = ownBody();
+    const r = await call("POST", "/api/orders/own-payment", { body });
+    assert.equal(r.status, 201, r.text);
+    const oid = r.json.razorpayOrderId, pay = "pay_PROOF00001";
+    const proof = (over = {}) => ({ ref: body.ref, razorpay_order_id: oid, razorpay_payment_id: pay, razorpay_signature: createHmac("sha256", S.rzpSecret).update(`${oid}|${pay}`).digest("hex"), ...over });
+    const forged = await call("POST", "/api/orders/own-payment/verify", { body: proof({ razorpay_signature: "b".repeat(64) }) });
+    assert.equal(forged.status, 400); assert.equal(forged.json.error.code, "invalid_signature");
+    assert.equal((await byRef(body.ref))[0].paymentStatus, "unpaid", "a bad signature never marks paid");
+    assert.equal((await call("POST", "/api/orders/own-payment/verify", { body: proof({ razorpay_order_id: "order_SOMEOTHER1" }) })).status, 404, "proof must match this order's gateway order");
+    assert.equal((await call("POST", "/api/orders/own-payment/verify", { body: { ref: body.ref } })).status, 422, "missing fields");
+    const okR = await call("POST", "/api/orders/own-payment/verify", { body: proof() });
+    assert.equal(okR.status, 200, okR.text); assert.equal(okR.json.paid, true);
+    const id = (await byRef(body.ref))[0].id;
+    assert.equal((await byRef(body.ref))[0].paymentStatus, "paid");
+    assert.equal((await call("POST", "/api/orders/own-payment/verify", { body: proof() })).status, 200, "replay is harmless");
+    assert.equal(evCount("payment.received", id), 1, "paid exactly once");
+  });
+
   await t("own-payment Razorpay: recomputed total, owner's keys via basic auth, replay is idempotent, gateway failure stores nothing", async () => {
     assert.equal((await putCfg({ ownPayment: { enabled: true, provider: "razorpay", publishableKey: "rzp_test_ABCDEF123456" } })).status, 200);
     gw.calls.length = 0;
