@@ -100,7 +100,7 @@ function viewOf(svc: Services, t: Tenant, row: Row | null): BillingView {
   const trialEnd = row?.trial_ends_at ?? null, curEnd = row?.current_end ?? null;
   const paidUntil = Math.max(trialEnd ?? 0, curEnd ?? 0) || null;
   let state: BillingState = "needs_card", accessUntil: number | null = null;
-  if (s === "authenticated") { state = trialEnd && ts < trialEnd ? "trial" : "past_due"; accessUntil = (trialEnd ?? ts) + GRACE_DAYS * DAY; }
+  if (s === "authenticated") { state = trialEnd && ts < trialEnd ? "trial" : "past_due"; accessUntil = trialEnd ? trialEnd + GRACE_DAYS * DAY : (row?.created_at ?? ts) + DAY; }
   else if (s === "active") { state = "active"; accessUntil = (paidUntil ?? ts) + GRACE_DAYS * DAY; }
   else if (s === "pending") { state = "past_due"; accessUntil = (paidUntil ?? ts) + GRACE_DAYS * DAY; }
   else if (s && FINAL.has(s)) { accessUntil = paidUntil; state = paidUntil && ts < paidUntil ? "ending" : "inactive"; }
@@ -112,6 +112,12 @@ function viewOf(svc: Services, t: Tenant, row: Row | null): BillingView {
 export async function assertShopOpen(svc: Services, t: Tenant): Promise<void> {
   if (!billingEnabled(svc) || exempt(svc, t)) return;
   if (!viewOf(svc, t, await getRow(svc, t.id)).canSell) throw new HttpError(402, "shop_paused", "This shop isn't taking orders right now. Please try again later.");
+}
+
+/** The public shop (not its admin) stays hidden until the owner has paid, and again once access has lapsed. */
+export async function assertShopVisible(svc: Services, t: Tenant): Promise<void> {
+  if (!billingEnabled(svc) || exempt(svc, t)) return;
+  if (!viewOf(svc, t, await getRow(svc, t.id)).canSell) throw new HttpError(403, "shop_not_open", "This shop isn't open yet.");
 }
 
 /* ------------------------------ sync from Razorpay (the only writer of subscription state) ------------------------------ */
@@ -206,8 +212,8 @@ export async function verifyCheckout(svc: Services, t: Tenant, b: { razorpay_pay
 /** Stops renewal at the end of the paid period (or ends a trial). The shop keeps access until then. */
 export async function cancelSubscription(svc: Services, t: Tenant): Promise<BillingView> {
   const row = await getRow(svc, t.id);
-  if (!row?.rzp_subscription_id || !["authenticated", "active", "pending", "created"].includes(row.status)) throw conflict("not_subscribed", "There is no active plan to cancel");
-  const inTrial = row.status === "authenticated" || row.status === "created";
+  if (!row?.rzp_subscription_id || !["authenticated", "active", "pending"].includes(row.status)) throw conflict("not_subscribed", "There is no active plan to cancel");
+  const inTrial = row.status === "authenticated";
   await rzp(svc, "POST", `/subscriptions/${encodeURIComponent(row.rzp_subscription_id)}/cancel`, { cancel_at_cycle_end: inTrial ? 0 : 1 });
   await syncSubscription(svc, t.id, row.rzp_subscription_id).catch(() => {});
   return viewOf(svc, t, await getRow(svc, t.id));

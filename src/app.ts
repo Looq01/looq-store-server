@@ -4,6 +4,7 @@ import { HttpError, forbidden, notFound } from "./http/errors.js";
 import { errorResponse, json } from "./http/respond.js";
 import { resolveTenant } from "./tenancy/tenants.js";
 import { isTrue } from "./env.js";
+import { assertShopVisible } from "./billing/index.js";
 import { originAllowed as corsAllowed } from "./http/cors.js";
 import { safeEqual, randomToken } from "./crypto/index.js";
 
@@ -91,6 +92,15 @@ export async function handle(req: Request, svc: Services): Promise<Response> {
       const t = await resolveTenant(svc, req);
       if (!t) throw notFound("tenant_not_found", "No store lives at this address");
       c.tenant = t;
+      // shoppers see nothing until the owner has paid; the owner's admin host, sign-in and webhooks still work
+      const host = (req.headers.get("host") ?? url.host).toLowerCase();
+      if ((opts.access ?? "public") === "public" && !/^\/(api\/(auth|admin|platform)|webhooks)(\/|$)/.test(url.pathname)) {
+        // on the admin host the owner (signed in) still sees their unpaid shop; anyone else gets the same gate as on the shop host
+        const adminHost = host.split(".")[0].endsWith("-admin");
+        // the admin's sign-in page needs the shop's name/branding before anyone is signed in
+        const ownerHere = adminHost && (url.pathname === "/api/tenant/public" || (await c.requireAdmin().then(() => true, () => false)));
+        if (!ownerHere) await assertShopVisible(svc, t);
+      }
     }
     const access = opts.access ?? "public";
     if (access !== "public") {
