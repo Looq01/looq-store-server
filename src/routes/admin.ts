@@ -13,6 +13,7 @@ import { MAX_SSE_PER_TENANT, connectionCount, subscribe } from "../commerce/even
 import { clampInt } from "../commerce/util.js";
 import { bodyZ, parseZ } from "../sources/types.js";
 import { audit } from "../integrations/store.js";
+import { billingStatus, cancelSubscription, startSubscription, verifyCheckout } from "../billing/index.js";
 
 const NO_STORE = { "cache-control": "no-store" };
 const ok = (data: unknown, status = 200) => json(data, status, NO_STORE);
@@ -59,6 +60,33 @@ export function register(r: Router): void {
   /* ------------------------------ owner's own payment provider (secrets are write-only) ------------------------------ */
   // Owners only (not staff): this holds the keys to the owner's gateway account.
   const requireOwner = async (c: Ctx) => { const p = await c.requireAdmin(); if (p.via !== "key" && p.user.role !== "admin") throw forbidden("owner_only", "Only the store owner can change payment provider settings"); };
+  /* ---- hosted-plan billing (owner pays looq store). Staff can see the state; only the owner can start or cancel. ---- */
+  r.get("/api/admin/billing", async (c) => { await c.requireAdmin(); return ok(await billingStatus(c.svc, c.tenant)); }, { access: "admin", rate: { limit: 60, windowSec: 60, name: "admin-billing" } });
+  r.post("/api/admin/billing/subscribe", async (c) => {
+    await requireOwner(c);
+    const p = await c.requireAdmin();
+    const res = await startSubscription(c.svc, c.tenant, p.via === "key" ? {} : { email: p.user.email, name: p.user.name });
+    await audit(c.svc, c.tenant.id, await actorOf(c), "admin", "billing_checkout_started", { trial: res.trial });
+    return ok(res);
+  }, { access: "admin", rate: { limit: 10, windowSec: 300, name: "admin-billing-subscribe" } });
+  r.post("/api/admin/billing/verify", async (c) => {
+    await requireOwner(c);
+    const b = await c.body(z.object({
+      razorpay_payment_id: z.string().trim().regex(/^pay_[A-Za-z0-9]{6,40}$/, "razorpay_payment_id is missing or invalid"),
+      razorpay_subscription_id: z.string().trim().regex(/^sub_[A-Za-z0-9]{6,40}$/, "razorpay_subscription_id is missing or invalid"),
+      razorpay_signature: z.string().trim().regex(/^[A-Fa-f0-9]{64}$/, "razorpay_signature is missing or invalid"),
+    }), 4096);
+    const view = await verifyCheckout(c.svc, c.tenant, b);
+    await audit(c.svc, c.tenant.id, await actorOf(c), "admin", "billing_checkout_verified", { state: view.state });
+    return ok(view);
+  }, { access: "admin", maxBody: 4096, rate: { limit: 20, windowSec: 300, name: "admin-billing-verify" } });
+  r.post("/api/admin/billing/cancel", async (c) => {
+    await requireOwner(c);
+    const view = await cancelSubscription(c.svc, c.tenant);
+    await audit(c.svc, c.tenant.id, await actorOf(c), "admin", "billing_cancelled", { state: view.state });
+    return ok(view);
+  }, { access: "admin", rate: { limit: 10, windowSec: 300, name: "admin-billing-cancel" } });
+
   r.get("/api/admin/payments/provider", async (c) => { await requireOwner(c); return ok(await getProviderView(c.svc, c.tenant)); }, { access: "admin" });
   r.put("/api/admin/payments/provider", async (c) => {
     await requireOwner(c);

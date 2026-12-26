@@ -80,6 +80,16 @@ export interface Env {
   RAZORPAY_KEY_SECRET?: string;
   /** Webhook secret for platform Razorpay (POST /webhooks/razorpay). Unset => 503 not configured. */
   RAZORPAY_WEBHOOK_SECRET?: string;
+  /** Hosted-plan billing (shop owners pay the platform). Separate keys on purpose: RAZORPAY_KEY_* can be offered at shop checkouts. */
+  BILLING_ENABLED?: string;
+  BILLING_RAZORPAY_KEY_ID?: string;
+  BILLING_RAZORPAY_KEY_SECRET?: string;
+  BILLING_RAZORPAY_WEBHOOK_SECRET?: string;
+  /** Monthly price in paise (default 19900 = Rs 199) and free-trial days (default 7). */
+  BILLING_PRICE_PAISE?: string;
+  BILLING_TRIAL_DAYS?: string;
+  /** Comma-separated shop slugs that never need a plan (default "demo"). */
+  BILLING_EXEMPT?: string;
   /** Per-tenant daily cap for LLM calls (default 500 shopper, half for admin). */
   AI_DAILY_LIMIT?: string;
   /** "true" keeps the mock card gateway available in production (demos only). */

@@ -65,3 +65,10 @@ MAIL_FROM = "Looq Store <hello@looqstore.com>"
 #   TELEGRAM_BOT_TOKEN  TELEGRAM_WEBHOOK_SECRET  RAZORPAY_KEY_ID  RAZORPAY_KEY_SECRET  RAZORPAY_WEBHOOK_SECRET
 #   GOOGLE_SA_EMAIL  GOOGLE_SA_PRIVATE_KEY     (service-account "share with our robot" flow)
 #   GOOGLE_CLIENT_ID  GOOGLE_CLIENT_SECRET     (one platform-wide Google OAuth client: Connect Google Sheet + Google sign-in fallback)
+
+# Hosted-plan billing (only for the hosted service; self-hosters leave this off).
+# Secrets: wrangler secret put BILLING_RAZORPAY_KEY_ID / BILLING_RAZORPAY_KEY_SECRET / BILLING_RAZORPAY_WEBHOOK_SECRET
+# BILLING_ENABLED = "true"
+# BILLING_PRICE_PAISE = "19900"
+# BILLING_TRIAL_DAYS = "7"
+# BILLING_EXEMPT = "demo"
