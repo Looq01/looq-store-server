@@ -87,6 +87,8 @@ const RESERVED = new Set(["www", "api", "admin", "app", "mail", "static", "asset
 const ADMIN_SUFFIX = "-admin";
 export const normalizeSlug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
 export async function slugAvailable(svc: Services, slug: string): Promise<boolean> {
+  const exempt = (svc.env.BILLING_EXEMPT ?? "demo").split(",").map((s) => s.trim()).filter(Boolean);
+  if (exempt.includes(slug) || slug === (svc.env.DEFAULT_TENANT ?? "demo")) return false; // free shops are never handed out
   return slug.length >= 3 && !RESERVED.has(slug) && !slug.endsWith(ADMIN_SUFFIX) && !(await svc.db.first("SELECT 1 AS x FROM tenants WHERE slug = ?", slug));
 }
 /** Their name if free, else name + random digits (as the owner described). */

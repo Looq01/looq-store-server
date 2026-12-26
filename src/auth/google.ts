@@ -150,7 +150,7 @@ export async function googleCallback(c: Ctx): Promise<Response> {
     if (user.google_sub && user.google_sub !== claims.sub) return failTo("google_failed");
     if (!user.google_sub || !user.email_verified) {
       // an UNVERIFIED password account may have been pre-registered by an attacker who knows its password: drop that password
-      const preRegistered = !user.email_verified;
+      const preRegistered = !user.email_verified || (!cfg.requireEmailVerification && !!user.password_hash);
       await c.svc.db.run("UPDATE users SET google_sub = ?, email_verified = 1, password_hash = CASE WHEN ? = 1 THEN NULL ELSE password_hash END WHERE tenant_id = ? AND id = ?", claims.sub, preRegistered ? 1 : 0, tenant.id, user.id);
       if (preRegistered) await c.svc.db.run("DELETE FROM sessions WHERE tenant_id = ? AND user_id = ?", tenant.id, user.id);
     }
