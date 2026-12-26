@@ -89,7 +89,7 @@ await t("billing off (self-host): every shop is free and open", async () => {
   assert.equal((await call("POST", "/api/admin/billing/subscribe")).status, 503);
 });
 
-Object.assign(svc.env, { BILLING_ENABLED: "true", BILLING_RAZORPAY_KEY_ID: "rzp_test_BILL123", BILLING_RAZORPAY_KEY_SECRET: KEY_SECRET, BILLING_RAZORPAY_WEBHOOK_SECRET: HOOK_SECRET });
+Object.assign(svc.env, { BILLING_TRIAL_DAYS: "7", BILLING_ENABLED: "true", BILLING_RAZORPAY_KEY_ID: "rzp_test_BILL123", BILLING_RAZORPAY_KEY_SECRET: KEY_SECRET, BILLING_RAZORPAY_WEBHOOK_SECRET: HOOK_SECRET });
 let subId;
 
 await t("new shop needs a card before it can sell; demo is exempt", async () => {
@@ -209,6 +209,19 @@ await t("Razorpay failing while starting: the claim is released and a retry work
   assert.equal(await db.first("SELECT 1 AS x FROM billing_subscriptions WHERE tenant_id = ?", (await tenantBySlug(svc, "shop2")).id), null);
   const again = await call("POST", "/api/admin/billing/subscribe", { tenant: "shop2", body: {} });
   assert.equal(again.status, 200); assert.equal(again.json.trial, true);
+});
+
+await t("paid upfront (no trial): the first charge happens at checkout", async () => {
+  delete svc.env.BILLING_TRIAL_DAYS;
+  await createTenant(svc, "shop3", "Shop Three", { source: { kind: "demo" } });
+  const s = await status("shop3");
+  assert.equal(s.trialDays, 0); assert.equal(s.trialAvailable, false); assert.equal(s.state, "needs_card");
+  const r = await call("POST", "/api/admin/billing/subscribe", { tenant: "shop3", body: {} });
+  assert.equal(r.status, 200, r.text); assert.equal(r.json.trial, false);
+  assert.equal(rz.creates.at(-1).start_at, undefined, "no start_at: Razorpay charges the first month now");
+  rz.subs.get(r.json.subscriptionId).status = "active"; rz.subs.get(r.json.subscriptionId).current_end = now() + 30 * 86400;
+  const v = await call("POST", "/api/admin/billing/verify", { tenant: "shop3", body: { razorpay_payment_id: "pay_UPFRONT0001", razorpay_subscription_id: r.json.subscriptionId, razorpay_signature: sign("pay_UPFRONT0001", r.json.subscriptionId) } });
+  assert.equal(v.json.state, "active"); assert.equal(await paused("shop3"), false);
 });
 
 say(`billing: ${passed} passed`);

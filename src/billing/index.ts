@@ -51,7 +51,8 @@ const now = () => Math.floor(Date.now() / 1000);
 export const billingEnabled = (svc: Services) => isTrue(svc.env.BILLING_ENABLED) && !!(svc.env.BILLING_RAZORPAY_KEY_ID && svc.env.BILLING_RAZORPAY_KEY_SECRET);
 const exempt = (svc: Services, t: Tenant) => (svc.env.BILLING_EXEMPT ?? "demo").split(",").map((s) => s.trim()).filter(Boolean).includes(t.slug);
 export const priceMinor = (svc: Services) => { const n = Number(svc.env.BILLING_PRICE_PAISE ?? 19900); return Number.isInteger(n) && n >= 100 ? n : 19900; };
-export const trialDays = (svc: Services) => { const n = Number(svc.env.BILLING_TRIAL_DAYS ?? 7); return Number.isInteger(n) && n >= 0 && n <= 60 ? n : 7; };
+/** Free-trial days before the first charge. Default 0: the hosted plan is paid upfront (try it on the demo shop first). */
+export const trialDays = (svc: Services) => { const n = Number(svc.env.BILLING_TRIAL_DAYS ?? 0); return Number.isInteger(n) && n >= 0 && n <= 60 ? n : 0; };
 
 /* ------------------------------ Razorpay calls (billing keys) ------------------------------ */
 async function rzp<T>(svc: Services, method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
@@ -104,7 +105,7 @@ function viewOf(svc: Services, t: Tenant, row: Row | null): BillingView {
   else if (s === "pending") { state = "past_due"; accessUntil = (paidUntil ?? ts) + GRACE_DAYS * DAY; }
   else if (s && FINAL.has(s)) { accessUntil = paidUntil; state = paidUntil && ts < paidUntil ? "ending" : "inactive"; }
   const canSell = accessUntil !== null && ts < accessUntil;
-  return { enabled: true, state, canSell, ...base, trialEndsAt: trialEnd, currentEnd: curEnd, accessUntil, subscriptionStatus: s, trialAvailable: !trialEnd };
+  return { enabled: true, state, canSell, ...base, trialEndsAt: trialEnd, currentEnd: curEnd, accessUntil, subscriptionStatus: s, trialAvailable: !trialEnd && trialDays(svc) > 0 };
 }
 
 /** Throws 402 when this shop has no paid/trial access. Used by every way of placing an order. */

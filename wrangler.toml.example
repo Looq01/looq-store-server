@@ -70,5 +70,5 @@ MAIL_FROM = "Looq Store <hello@looqstore.com>"
 # Secrets: wrangler secret put BILLING_RAZORPAY_KEY_ID / BILLING_RAZORPAY_KEY_SECRET / BILLING_RAZORPAY_WEBHOOK_SECRET
 # BILLING_ENABLED = "true"
 # BILLING_PRICE_PAISE = "19900"
-# BILLING_TRIAL_DAYS = "7"
+# BILLING_TRIAL_DAYS = "0"   # days of free trial before the first charge (0 = pay upfront)
 # BILLING_EXEMPT = "demo"
