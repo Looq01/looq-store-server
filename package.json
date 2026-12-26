@@ -17,7 +17,7 @@
     "test": "node tests/catalog.test.mjs && node tests/catalog-http.test.mjs && node tests/sources-mock.test.mjs && node tests/auth.test.mjs && node tests/commerce.test.mjs && node tests/ai.test.mjs && node tests/telegram.test.mjs && node tests/ordermodes.test.mjs && node tests/security.test.mjs && node tests/googlesheets.test.mjs && node tests/billing.test.mjs"
   },
   "dependencies": {
-    "zod": "3.24.1"
+    "zod": "4.6.6"
   },
   "devDependencies": {
     "@types/node": "22.5.5",
