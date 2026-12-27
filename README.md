@@ -2,7 +2,7 @@
 
 The server behind **looq store**: an open-source, AI-first online shop for small sellers who don't build websites. An owner connects a Google Sheet (or Excel, CSV or Medusa) and gets a shop, an admin and an AI assistant that answers customers and prepares their orders. Owners never run a server; this is the one shared server that does the work.
 
-The shop and admin apps live in [`looq-store`](https://github.com/Mayank06711/looq-store), with screenshots and the full vision. In short: Sheets today, Tally and other business software next; AI that replies to customers and handles orders; and an [MCP](https://modelcontextprotocol.io) endpoint so other AI agents can shop from any looq store, under rules the owner sets.
+The shop and admin apps live in [`looq-store`](https://github.com/Looq01/looq-store), with screenshots and the full vision. In short: Sheets today, Tally and other business software next; AI that replies to customers and handles orders; and an [MCP](https://modelcontextprotocol.io) endpoint so other AI agents can shop from any looq store, under rules the owner sets.
 
 * Serverless first: plain `fetch` handlers (`Request -> Response`), no Express, no Hono, one runtime dependency (`zod`).
 * Two thin entries: `src/entry/worker.ts` (Cloudflare Workers) and `src/entry/node.ts` (plain Node >= 22.5 on EC2/VM).
@@ -34,7 +34,7 @@ More: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/FAILURE_MODES.md](docs
 ```sh
 docker compose up --build      # http://localhost:5100/api/health
 ```
-Starts the server with the built-in demo shop and keeps its data in a Docker volume. Nothing else is needed: storage is SQLite inside the container. For the whole stack (storefront, admin and site too), run `docker compose up --build` in [`looq-store`](https://github.com/Mayank06711/looq-store) instead.
+Starts the server with the built-in demo shop and keeps its data in a Docker volume. Nothing else is needed: storage is SQLite inside the container. For the whole stack (storefront, admin and site too), run `docker compose up --build` in [`looq-store`](https://github.com/Looq01/looq-store) instead.
 
 ### Without Docker
 
@@ -111,11 +111,11 @@ Details, commands, and the relay/webhook signature format: [docs/telegram.md](do
 
 ## Roadmap: multi-store hosting
 
-The data model and tenant resolution already support many stores per deployment. Planned: a self-serve store builder (connect a sheet, pick colours, publish), `<store>.<our-domain>` subdomains, custom domains, and a flat ~$5/month plan for hosted stores. Not built yet: billing, store creation UI (the `PLATFORM_SIGNUP` API exists), per-tenant quotas.
+The data model and tenant resolution already support many stores per deployment. The self-serve store builder, `<store>.looqstore.com` subdomains and the ₹199/month hosted plan are built and live. Still planned: custom domains on the hosted plan, and per-tenant quotas.
 
 ## Status
 
-Tested in-process with mocked gateways: catalogue, sources (Google Sheets API mocked), auth, commerce, AI, Telegram, order modes, security. Runs end to end with the looq-store apps against the demo catalogue. **Not yet run against real Google Sheets, Medusa, Razorpay, Stripe or Telegram accounts, and not yet deployed to Cloudflare/D1.**
+Tested in-process with mocked gateways: catalogue, sources (Google Sheets API mocked), auth, commerce, AI, Telegram, order modes, security. Runs end to end with the looq-store apps against the demo catalogue. Razorpay has taken real payments in production. Deployed on Cloudflare as four Workers (`looq-site`, `looq-storefront`, `looq-admin`, `looq-store-api`) with D1 and KV. Medusa, Stripe and Telegram are still mock-tested only.
 
 What's next, and where you can help: [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -124,3 +124,8 @@ What's next, and where you can help: [CONTRIBUTING.md](CONTRIBUTING.md).
 Open source under the [GNU AGPL-3.0](LICENSE). You can read, run, change and self-host it. If you run a modified version as a service for others, you must publish your changes under the same license.
 
 Self-hosting is also how you use your own domain: the hosted service gives every store a looq subdomain (for example `yourstore.looqstore.com`).
+
+
+The licence covers the code, not the name. **looq store**, the logo and
+looqstore.com are not licensed with it: fork it freely, but call your fork
+something else. See [TRADEMARK.md](TRADEMARK.md).
