@@ -11,7 +11,7 @@ import {
   type CatalogSource, type LoadOpts, type LoadResult, type MirrorStockDelta, type SourceWriteInfo,
 } from "./types.js";
 
-const MAX_FILE_BYTES = 25 * 1024 * 1024;
+const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const DB_ONLY_REASON = "Orders are kept in the platform database and can be downloaded from admin.";
 
 const isXlsxName = (s: string) => /\.xlsx(\?|#|$)/i.test(s);
@@ -41,7 +41,7 @@ function checkFileUrl(svc: Services, raw: string): URL {
 
 async function readCapped(res: Response): Promise<Uint8Array> {
   const declared = Number(res.headers.get("content-length") ?? 0);
-  if (declared > MAX_FILE_BYTES) throw new SourceError("file_too_large", "The file is larger than 25 MB.", 413);
+  if (declared > MAX_FILE_BYTES) throw new SourceError("file_too_large", "The file is larger than 10 MB.", 413);
   if (!res.body) return new Uint8Array(0);
   const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -50,7 +50,7 @@ async function readCapped(res: Response): Promise<Uint8Array> {
     const { done, value } = await reader.read();
     if (done) break;
     total += value.length;
-    if (total > MAX_FILE_BYTES) { await reader.cancel(); throw new SourceError("file_too_large", "The file is larger than 25 MB.", 413); }
+    if (total > MAX_FILE_BYTES) { await reader.cancel(); throw new SourceError("file_too_large", "The file is larger than 10 MB.", 413); }
     chunks.push(value);
   }
   const out = new Uint8Array(total);

@@ -59,7 +59,7 @@ function line(s: string | undefined, max = 500): string {
 }
 
 /** Multi-line text: HTML is flattened to plain text (the storefront never renders HTML from sheets). */
-function plain(s: string, max = 20000): string {
+export function plain(s: string, max = 20000): string {
   let t = String(s ?? "").replace(CTRL, "");
   if (t.includes("<")) {
     t = t
@@ -125,7 +125,7 @@ function parseStatus(s: string): Product["status"] | null {
   return null;
 }
 
-function validUrl(u: string): boolean {
+export function validUrl(u: string): boolean {
   if (!/^https?:\/\//i.test(u) || u.length > 2000) return false;
   try {
     const x = new URL(u);

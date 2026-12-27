@@ -49,7 +49,7 @@ globalThis.fetch = async (input, init = {}) => {
     const range = decodeURIComponent(u.pathname.split("/values/")[1]);
     if (range.startsWith("'looq_orders'!A:A")) return json({ values: [["order_id", ...state.orderIds]] });
     state.valueGets++;
-    assert.match(range, /^'Products'!1:50001$/);
+    assert.match(range, /^'Products'!A1:BZ50001$/);
     return json({ values: grid });
   }
   return json({ sheets: state.tabs });

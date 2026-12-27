@@ -3,6 +3,7 @@ import type { Product, Variant } from "../contract/index.js";
 import type { Services } from "../services.js";
 import type { Tenant } from "../tenancy/tenants.js";
 import { categoryFromPath } from "../catalog/categories.js";
+import { plain, validUrl } from "../catalog/parse.js";
 import { SourceError, assertPublicHttpsUrl, type CatalogSource, type SourceWriteInfo } from "./types.js";
 
 const MAX_PRODUCTS = 5000;
@@ -30,7 +31,12 @@ async function mget(base: string, key: string, path: string): Promise<any> {
   if (res.status >= 300 && res.status < 400) throw new SourceError("medusa_redirect", "Medusa answered with a redirect; use its final https address.", 502);
   if (res.status === 401 || res.status === 403) throw new SourceError("medusa_auth", "Medusa rejected the publishable API key.", 502);
   if (!res.ok) throw new SourceError("medusa_error", `Medusa answered ${res.status}`, 502);
-  return res.json();
+  const MAX = 8 * 1024 * 1024; // an owner-chosen host must not be able to exhaust memory
+  if (Number(res.headers.get("content-length") ?? 0) > MAX) throw new SourceError("medusa_too_large", "Medusa answered with too much data.", 502);
+  const reader = res.body?.getReader(); const parts: Uint8Array[] = []; let total = 0;
+  if (reader) for (;;) { const { done, value } = await reader.read(); if (done) break; total += value.byteLength; if (total > MAX) { await reader.cancel(); throw new SourceError("medusa_too_large", "Medusa answered with too much data.", 502); } parts.push(value); }
+  const buf = new Uint8Array(total); let o = 0; for (const p of parts) { buf.set(p, o); o += p.byteLength; }
+  return JSON.parse(new TextDecoder().decode(buf));
 }
 
 type CatNode = { id: string; name: string; handle: string; parent_category_id?: string | null };
@@ -89,10 +95,10 @@ export function mapMedusaProduct(p: any, currency: string, cats: Map<string, Cat
   const handledMeta = new Set(["brand", "seller", "seller_name", "seller_description", "rating", "rating_count", "popularity", "gender", "care", "short_description", "featured", "related_handles"]);
   const attributes: Record<string, string> = {};
   for (const [k, v] of Object.entries(meta)) if (!handledMeta.has(k) && (typeof v === "string" || typeof v === "number" || typeof v === "boolean")) attributes[k] = String(v);
-  const images = [...((p.images ?? []) as any[]).map((i) => str(i.url)), ...(p.thumbnail ? [str(p.thumbnail)] : [])].filter(Boolean);
+  const images = [...((p.images ?? []) as any[]).map((i) => str(i.url)), ...(p.thumbnail ? [str(p.thumbnail)] : [])].filter(Boolean).filter(validUrl);
   return {
-    id: str(p.id), handle: str(p.handle || p.id), title: str(p.title),
-    description: p.description || undefined, subtitle: p.subtitle || undefined,
+    id: str(p.id), handle: str(p.handle || p.id), title: plain(str(p.title), 300),
+    description: p.description ? plain(String(p.description)) || undefined : undefined, subtitle: p.subtitle ? plain(String(p.subtitle), 500) || undefined : undefined,
     shortDescription: str(meta.short_description) || undefined,
     brand: str(meta.brand) || undefined,
     sellerName: str(meta.seller_name ?? meta.seller) || undefined,

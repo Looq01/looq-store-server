@@ -154,7 +154,7 @@ function window(snap: CatalogSnapshot, q: ProductQuery, offset: number, limit: n
 }
 
 /* ------------------------------ image proxy ------------------------------ */
-const DEFAULT_IMG_HOSTS = ["images.unsplash.com", "picsum.photos", "res.cloudinary.com", "cdn.shopify.com", "*.imgix.net"];
+const DEFAULT_IMG_HOSTS = ["images.unsplash.com", "picsum.photos", "res.cloudinary.com", "cdn.shopify.com"]; // no *.imgix.net: anyone can make one, which would turn /img into an open redirect
 const IMG_MAX_BYTES = 5 * 1024 * 1024;
 
 export function imageHostAllowed(host: string, list: string[]): boolean {

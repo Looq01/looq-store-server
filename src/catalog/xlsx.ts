@@ -6,8 +6,8 @@
  *  - patchXlsx(orig, sheets) -> add/replace ONLY the named sheets; every other zip record is copied byte-for-byte
  */
 
-const MAX_UNCOMPRESSED = 50 * 1024 * 1024; // total across one call
-const MAX_ROWS = 500_000;
+const MAX_UNCOMPRESSED = 30 * 1024 * 1024; // total across one call (Workers have 128 MB)
+const MAX_ROWS = 100_000;
 const MAX_COLS = 16_384;
 const MAX_CELL_CHARS = 32_767;
 
@@ -34,7 +34,7 @@ async function runStream(data: Uint8Array, ts: { readable: ReadableStream<Uint8A
       total += value.length;
       if (total > cap) {
         await reader.cancel().catch(() => {});
-        throw new Error("Spreadsheet is too large (more than 50 MB uncompressed)");
+        throw new Error("Spreadsheet is too large (more than 30 MB uncompressed)");
       }
       chunks.push(value);
     }
@@ -163,12 +163,12 @@ class Budget {
   used = 0;
   take(n: number) {
     this.used += n;
-    if (this.used > MAX_UNCOMPRESSED) throw new Error("Spreadsheet is too large (more than 50 MB uncompressed)");
+    if (this.used > MAX_UNCOMPRESSED) throw new Error("Spreadsheet is too large (more than 30 MB uncompressed)");
   }
 }
 
 async function readEntry(z: Zip, e: ZipEntry, budget: Budget): Promise<Uint8Array> {
-  if (e.uncompSize > MAX_UNCOMPRESSED) throw new Error("Spreadsheet is too large (more than 50 MB uncompressed)");
+  if (e.uncompSize > MAX_UNCOMPRESSED) throw new Error("Spreadsheet is too large (more than 30 MB uncompressed)");
   const [s, en] = dataRange(z, e);
   const data = z.buf.subarray(s, en);
   let out: Uint8Array;
