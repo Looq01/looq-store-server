@@ -4,7 +4,7 @@ import { SCHEMA_BY_KEY, mapFromSuggestions, suggestMapping, type ColumnMap, type
 import type { Ctx, Principal, Router } from "../http/router.js";
 import { HttpError, badRequest, conflict, unavailable } from "../http/errors.js";
 import { json } from "../http/respond.js";
-import { safeEqual } from "../crypto/index.js";
+import { hmacHex, safeEqual } from "../crypto/index.js";
 import { delDoc, getDoc } from "../storage/docs.js";
 import { toCsv } from "../catalog/csv.js";
 import { buildTemplateGrid } from "../catalog/parse.js";
@@ -14,7 +14,7 @@ import {
   type Evaluation,
 } from "../catalog/service.js";
 import { gridFromBytes } from "../sources/files.js";
-import { parseSheetUrl, serviceAccountEmail } from "../sources/gsheet.js";
+import { parseSheetUrl, readSheetCellAsRobot, serviceAccountEmail } from "../sources/gsheet.js";
 import { assertPublicHttpsUrl, bodyZ, isPrivateHost, type SourceKind } from "../sources/types.js";
 import { updateTenant, type SourceConfig } from "../tenancy/tenants.js";
 import { background } from "../services.js";
@@ -101,6 +101,17 @@ function checkPublicUrl(c: Ctx, raw: string, what: string): string {
 export async function assertSheetFree(c: Ctx, spreadsheetId: string): Promise<void> {
   const taken = await c.svc.db.first("SELECT id FROM tenants WHERE id <> ? AND config_json LIKE ? ESCAPE '\\'", c.tenant.id, `%${escapeLike(spreadsheetId)}%`);
   if (taken) throw new HttpError(409, "sheet_in_use", "That Google Sheet is already connected to another store.");
+}
+
+/**
+ * Pasting a link proves nothing: sheet ids leak (shared view links, screenshots), and the robot can read every sheet shared with it.
+ * So the owner proves the sheet is theirs by typing a store-specific code into it. (Picking the sheet with Google needs no code: Google proves access.)
+ */
+export async function assertSheetOwned(c: Ctx, spreadsheetId: string): Promise<void> {
+  const code = "looq-" + (await hmacHex(c.svc.env.SESSION_SECRET ?? "", `sheet-claim|${c.tenant.id}|${spreadsheetId}`)).slice(0, 10);
+  let got = "";
+  try { got = await readSheetCellAsRobot(c.svc, c.tenant, spreadsheetId, "looq_verify!A1"); } catch { /* tab missing or not shared yet: same answer */ }
+  if (got !== code) throw new HttpError(422, "sheet_unverified", `To prove this sheet is yours: add a tab named looq_verify, type ${code} in its cell A1, then save again. (You can delete that tab afterwards.)`);
 }
 
 /** Shared tail of every "point this store at a new source" route (paste a link, or pick a sheet with Google): save, drop a stale column map, reset the catalogue, audit. */
@@ -200,6 +211,8 @@ export function register(r: Router): void {
       const p = b.sheetUrl ? parseSheetUrl(b.sheetUrl) : null;
       if (!p || !/^https:\/\/docs\.google\.com\/spreadsheets\//i.test(b.sheetUrl ?? "")) throw new HttpError(422, "bad_sheet_url", "Paste the full link of your Google Sheet (docs.google.com/spreadsheets/d/…).");
       await assertSheetFree(c, p.spreadsheetId);
+      const sameSheet = prev.kind === "gsheet" && prev.spreadsheetId === p.spreadsheetId;
+      if (!sameSheet && c.svc.env.NODE_ENV === "production") await assertSheetOwned(c, p.spreadsheetId);
       next.sheetUrl = b.sheetUrl; next.spreadsheetId = p.spreadsheetId;
       // re-saving the SAME sheet (e.g. to change the products tab) must not silently drop the Google-account connection; a different pasted link uses the robot e-mail
       if (prev.kind === "gsheet" && prev.auth === "oauth" && prev.spreadsheetId === p.spreadsheetId) next.auth = "oauth";

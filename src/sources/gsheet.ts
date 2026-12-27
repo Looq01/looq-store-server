@@ -161,6 +161,13 @@ function breakerFail(tenantId: string) {
   if (b.fails >= BREAKER_FAILS) { b.openUntil = Date.now() + BREAKER_MS; b.fails = 0; }
   breaker.set(tenantId, b);
 }
+/** One cell, read with the platform robot (used to prove a pasted sheet belongs to the store claiming it). */
+export async function readSheetCellAsRobot(svc: Services, tenant: Tenant, spreadsheetId: string, range: string): Promise<string> {
+  const robot: Tenant = { ...tenant, config: { ...tenant.config, source: { kind: "gsheet", spreadsheetId } } };
+  const j = await gfetch(svc, robot, `${SHEETS}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`);
+  return String(j?.values?.[0]?.[0] ?? "").trim();
+}
+
 export const _resetGsheetState = () => { breaker.clear(); tokenMem.clear(); ensured.clear(); _resetOauthState(); };
 
 /* ---------------- read ---------------- */
@@ -175,7 +182,7 @@ async function loadSheet(svc: Services, tenant: Tenant, opts: LoadOpts): Promise
   else if (ref.gid != null) tab = tabs.find((t) => t.sheetId === ref.gid);
   tab ??= wanted ? undefined : tabs.find((t) => !t.title.toLowerCase().startsWith("looq_"));
   if (!tab) throw new SourceError("tab_not_found", wanted ? `The tab "${wanted}" was not found in the sheet.` : "The sheet has no product tab.", 422);
-  const range = `${q(tab.title)}!1:${MAX_GRID_ROWS + 1}`;
+  const range = `${q(tab.title)}!A1:BZ${MAX_GRID_ROWS + 1}`; // 78 columns: a sheet of millions of cells must not blow the memory
   const j = await gfetch(svc, tenant, `${SHEETS}/${ref.spreadsheetId}/values/${encodeURIComponent(range)}?majorDimension=ROWS&valueRenderOption=FORMATTED_VALUE`);
   const grid = ((j.values ?? []) as unknown[][]).map((r) => r.map((c) => (c == null ? "" : String(c))));
   return { kind: "tabular", grid, sheet: tab.title, revision };
