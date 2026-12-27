@@ -15,6 +15,8 @@ import { platformConfirmMail } from "../mail/templates.js";
 import { sendMail } from "../mail/index.js";
 import { clearTenantCache, createTenant, normalizeSlug, slugAvailable, suggestSlug, updateTenant, type Tenant } from "../tenancy/tenants.js";
 import { getStorefront } from "../commerce/storefrontConfig.js";
+import { billingEnabled } from "../billing/index.js";
+import { checkoutInfo, checkoutStart, checkoutVerify, openCheckout } from "../billing/signupCheckout.js";
 
 const NO_STORE = { "cache-control": "no-store" };
 const ok = (data: unknown, status = 200) => json(data, status, NO_STORE);
@@ -39,6 +41,8 @@ export function register(r: Router): void {
       slug: t.slug,
       name: shown || t.name,
       backend: backendOf(t),
+      // a new shop starts with sample products until the owner connects their own: both apps label them clearly
+      sampleData: t.config.source.kind === "demo" && t.slug !== (c.svc.env.DEFAULT_TENANT ?? "demo"),
       ...(med ? { medusa: { baseUrl: med.baseUrl, publishableKey: med.publishableKey } } : {}),
       features: { ai: !!t.config.aiEnabled, google: isGoogleConfigured(cfg), mcp: !!t.config.mcpEnabled },
       aiCanCompletePayment: t.config.aiCanCompletePayment === true && t.config.hostedMedusa === true,
@@ -145,7 +149,7 @@ export function register(r: Router): void {
   const mailerReady = (c: Ctx) => (c.svc.env.MAILER ?? "console").toLowerCase() !== "console" || c.svc.env.NODE_ENV === "development";
   const SIGNUP_TTL = 24 * 3600;
   const nowSec = () => Math.floor(Date.now() / 1000);
-  const purgeExpired = (c: Ctx) => c.svc.db.run("DELETE FROM platform_signups WHERE expires_at < ?", nowSec());
+  const purgeExpired = (c: Ctx) => c.svc.db.run("DELETE FROM platform_signups WHERE expires_at < ? AND (rzp_subscription_id IS NULL OR tenant_id IS NOT NULL OR expires_at < ?)", nowSec(), nowSec() - 30 * 86400);
   const pendingHolds = async (c: Ctx, slug: string) => !!(await c.svc.db.first("SELECT 1 AS x FROM platform_signups WHERE slug = ? AND expires_at >= ?", slug, nowSec()));
   const slugFree = async (c: Ctx, slug: string) => (await slugAvailable(c.svc, slug)) && !(await pendingHolds(c, slug));
   const suggestFree = async (c: Ctx, wanted: string) => {
@@ -182,14 +186,14 @@ export function register(r: Router): void {
     const { storefrontUrl, adminUrl } = urlsFor(c, slug);
     const raw = randomToken(32);
     // one pending sign-up per email: a new attempt replaces the old one (and frees its subdomain)
-    await c.svc.db.run("DELETE FROM platform_signups WHERE email = ?", body.email);
+    await c.svc.db.run("DELETE FROM platform_signups WHERE email = ? AND rzp_subscription_id IS NULL", body.email);
     try {
       await c.svc.db.run("INSERT INTO platform_signups (token_hash, slug, store_name, name, email, password_hash, created_at, expires_at) VALUES (?,?,?,?,?,?,?,?)",
         await sha256Hex(raw), slug, body.storeName, body.name, body.email, await hashPassword(body.password), new Date().toISOString(), nowSec() + SIGNUP_TTL);
     } catch { throw conflict("subdomain_taken", "That address was just taken, pick another", { suggestion: await suggestFree(c, slug) }); }
     const api = (c.svc.env.PUBLIC_API_URL || c.url.origin).replace(/\/+$/, "");
     const link = `${api}/api/platform/verify?token=${encodeURIComponent(raw)}`;
-    background(c.svc, "platform-verify-mail", sendMail(c.svc, { ...platformConfirmMail(body.storeName, body.email, body.name, `${slug}.${c.svc.env.BASE_DOMAIN || new URL(storefrontUrl).host}`, link), fromName: "looq store" }));
+    background(c.svc, "platform-verify-mail", sendMail(c.svc, { ...platformConfirmMail(body.storeName, body.email, body.name, `${slug}.${c.svc.env.BASE_DOMAIN || new URL(storefrontUrl).host}`, link, billingEnabled(c.svc)), fromName: "looq store" }));
     return ok({ tenant: { slug, name: body.storeName }, storefrontUrl, adminUrl, verificationRequired: true }, 201);
   }, { noTenant: true, rate: { limit: 5, windowSec: 3600, name: "platform-signup" } });
 
@@ -218,13 +222,19 @@ export function register(r: Router): void {
     signupOn(c);
     const site = (c.svc.env.SITE_URL || "https://looqstore.com").replace(/\/+$/, "");
     const raw = c.query("token") ?? "";
-    const row = raw ? await c.svc.db.first<{ token_hash: string; slug: string; store_name: string; name: string; email: string; password_hash: string; expires_at: number }>(
+    const row = raw ? await c.svc.db.first<{ token_hash: string; slug: string; store_name: string; name: string; email: string; password_hash: string; expires_at: number; tenant_id: string | null; rzp_subscription_id: string | null }>(
       "SELECT * FROM platform_signups WHERE token_hash = ?", await sha256Hex(raw)) : null;
-    if (!row || row.expires_at < nowSec()) {
-      if (row) await c.svc.db.run("DELETE FROM platform_signups WHERE token_hash = ?", row.token_hash);
+    if (!row || (row.expires_at < nowSec() && !row.rzp_subscription_id && !row.tenant_id)) {
+      if (row) await c.svc.db.run("DELETE FROM platform_signups WHERE token_hash = ? AND rzp_subscription_id IS NULL", row.token_hash);
       return redirect(`${site}/signup?error=link_expired`);
     }
     const { adminUrl } = urlsFor(c, row.slug);
+    // hosted billing: no shop and no subdomain until the first payment is confirmed. Pay on looqstore.com/checkout first.
+    if (billingEnabled(c.svc)) {
+      if (row.tenant_id && !row.tenant_id.startsWith("creating")) return redirect(`${adminUrl.replace(/\/admin$/, "")}/login`);
+      const checkout = await openCheckout(c.svc, row.token_hash);
+      return redirect(`${site}/checkout#${checkout}`, 302, { "cache-control": "no-store", "referrer-policy": "no-referrer" });
+    }
     let tenant: Tenant;
     try { tenant = await createTenant(c.svc, row.slug, row.store_name, { source: { kind: "demo" } }); }
     catch { await c.svc.db.run("DELETE FROM platform_signups WHERE token_hash = ?", row.token_hash); return redirect(`${site}/signup?error=address_taken`); }
@@ -234,4 +244,27 @@ export function register(r: Router): void {
     await audit(c.svc, tenant.id, admin.id, "admin", "store_created", { via: "platform_signup" });
     return redirect(`${appBase(c.svc, tenant, "admin", adminUrl)}/login?welcome=1`);
   }, { noTenant: true, rate: { limit: 20, windowSec: 600, name: "platform-verify" } });
+
+  /* ---------------- pay-first checkout on looqstore.com/checkout (hosted billing) ----------------
+   * The checkout token travels in the page's #fragment and in POST bodies only, never in a URL the server logs. */
+  const tokenBody = z.object({ token: z.string().min(20).max(200) });
+  r.post("/api/platform/checkout/info", async (c) => {
+    signupOn(c);
+    const b = await c.body(tokenBody);
+    return json(await checkoutInfo(c.svc, b.token), 200, { "cache-control": "no-store" });
+  }, { noTenant: true, rate: { limit: 60, windowSec: 600, name: "platform-checkout-info" } });
+  r.post("/api/platform/checkout/start", async (c) => {
+    signupOn(c);
+    const b = await c.body(tokenBody);
+    return json(await checkoutStart(c.svc, b.token), 200, { "cache-control": "no-store" });
+  }, { noTenant: true, rate: { limit: 20, windowSec: 600, name: "platform-checkout-start" } });
+  r.post("/api/platform/checkout/verify", async (c) => {
+    signupOn(c);
+    const b = await c.body(tokenBody.extend({
+      razorpay_payment_id: z.string().regex(/^pay_[A-Za-z0-9]{6,40}$/),
+      razorpay_subscription_id: z.string().regex(/^sub_[A-Za-z0-9]{6,40}$/),
+      razorpay_signature: z.string().regex(/^[a-fA-F0-9]{64}$/),
+    }));
+    return json(await checkoutVerify(c.svc, b.token, b), 200, { "cache-control": "no-store" });
+  }, { noTenant: true, rate: { limit: 20, windowSec: 600, name: "platform-checkout-verify" } });
 }

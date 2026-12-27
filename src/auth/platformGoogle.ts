@@ -22,6 +22,8 @@ import { appBase, cookieBase, createUser, issueToken } from "./users.js";
 import { BIND_COOKIE, PLATFORM_STATE_PREFIX, exchangeGoogleCode, googleRedirectUri, type GoogleClaims } from "./google.js";
 import { audit } from "../integrations/store.js";
 import { clearTenantCache, createTenant, normalizeSlug, slugAvailable } from "../tenancy/tenants.js";
+import { billingEnabled } from "../billing/index.js";
+import { CHECKOUT_TTL, openCheckout } from "../billing/signupCheckout.js";
 
 const AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
 const FLOW_TTL = 600;
@@ -80,10 +82,22 @@ export async function platformGoogleCallback(c: Ctx): Promise<Response> {
   catch (e) { console.error("[platform] google sign-up failed:", e instanceof Error ? e.message : "error"); return backToSite(c, "google_failed", clear); }
 
   if (await pendingHolds(c, st.slug)) return backToSite(c, "address_taken", clear);
+  const name = cleanText(claims.name ?? "").slice(0, 100) || claims.email.split("@")[0].slice(0, 100);
+  // hosted billing: Google proved the e-mail; the shop is created only after the first payment, on looqstore.com/checkout
+  if (billingEnabled(c.svc)) {
+    if (!(await slugAvailable(c.svc, st.slug))) return backToSite(c, "address_taken", clear);
+    const hash = await sha256Hex(randomToken(32));
+    await c.svc.db.run("DELETE FROM platform_signups WHERE email = ? AND rzp_subscription_id IS NULL", claims.email);
+    try {
+      await c.svc.db.run("INSERT INTO platform_signups (token_hash, slug, store_name, name, email, password_hash, created_at, expires_at) VALUES (?,?,?,?,?,'',?,?)",
+        hash, st.slug, st.store, name, claims.email, new Date().toISOString(), Math.floor(Date.now() / 1000) + CHECKOUT_TTL);
+    } catch { return backToSite(c, "address_taken", clear); }
+    const checkout = await openCheckout(c.svc, hash, { googleSub: claims.sub });
+    return redirect(`${siteUrl(c)}/checkout#${checkout}`, 302, { "set-cookie": clear, "cache-control": "no-store", "referrer-policy": "no-referrer" });
+  }
   let tenant;
   try { tenant = await createTenant(c.svc, st.slug, st.store, { source: { kind: "demo" } }); }
   catch { return backToSite(c, "address_taken", clear); }
-  const name = cleanText(claims.name ?? "").slice(0, 100) || claims.email.split("@")[0].slice(0, 100);
   const owner = await createUser(c.svc, tenant.id, { email: claims.email, name, provider: "google", googleSub: claims.sub, role: "admin", verified: true });
   if (!owner) { await c.svc.db.run("DELETE FROM tenants WHERE id = ?", tenant.id); clearTenantCache(); return backToSite(c, "google_failed", clear); }
   await audit(c.svc, tenant.id, owner.id, "admin", "store_created", { via: "platform_google" });
