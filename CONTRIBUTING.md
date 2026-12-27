@@ -1,6 +1,6 @@
 # Contributing to looq-store-server
 
-Thanks for helping. This is the platform server behind every looq store: catalogue sources, orders, the AI assistant and the admin API. It runs on Cloudflare Workers or plain Node. The frontends live in [looq-store](https://github.com/Mayank06711/looq-store).
+Thanks for helping. This is the platform server behind every looq store: catalogue sources, orders, the AI assistant and the admin API. It runs on Cloudflare Workers or plain Node. The frontends live in [looq-store](https://github.com/Looq01/looq-store).
 
 ## Getting set up
 
@@ -26,7 +26,7 @@ Copy `.env.example` to `.env` for local settings. Never commit `.env` or any rea
 # fork on GitHub first, then:
 git clone https://github.com/<your-username>/looq-store-server.git
 cd looq-store-server
-git remote add upstream https://github.com/Mayank06711/looq-store-server.git
+git remote add upstream https://github.com/Looq01/looq-store-server.git
 git fetch upstream
 git switch -c fix/123-cart-total upstream/main
 ```
@@ -86,13 +86,13 @@ npm test               # every suite must pass
 
 ### 7. Open the pull request
 
-- Push your branch to your fork and open a pull request against **`main`** of `Mayank06711/looq-store-server`.
+- Push your branch to your fork and open a pull request against **`main`** of `Looq01/looq-store-server`.
 - **Title:** the same style as a commit message, e.g. "Fix the cart total when a coupon is removed".
 - **Description:** fill in the template: what changed, why, how you tested it, and `Fixes #123`.
 - **Screenshots** for any UI change, on a phone (390 px wide) and on desktop.
 - Keep it small and focused. If it grows past roughly 400 changed lines, split it.
 - Open it as a **Draft** if you want early feedback.
-- If your change needs a matching change in [looq-store](https://github.com/Mayank06711/looq-store), open both and link them to each other.
+- If your change needs a matching change in [looq-store](https://github.com/Looq01/looq-store), open both and link them to each other.
 
 ### 8. Review and merge
 
