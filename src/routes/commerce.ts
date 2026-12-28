@@ -13,7 +13,7 @@ import { CheckoutSchema, placeOrder, requestFingerprint } from "../commerce/chec
 import { findByIdempotency, getOrderRow, listOrders, logOrderEvent, lookupOrder, markPaid, markPaymentFailed, orderToken, rowToOrder, toPublicOrder, verifyOrderToken } from "../commerce/orders.js";
 import { ChatOrderSchema, OwnPaymentOrderSchema, placeChatOrder, placeOwnPaymentOrder } from "../commerce/chatOrders.js";
 import { handleTenantPaymentWebhook, verifyOwnRazorpayPayment } from "../commerce/ownPayment.js";
-import { assertShopOpen, handleBillingWebhook } from "../billing/index.js";
+import { assertShopOpen, handleBillingWebhook, sampleCatalogue } from "../billing/index.js";
 import { isGateway } from "../commerce/ownPaymentStore.js";
 import { assertAiMayPay, isAiActor, razorpayWebhookSecret, razorpayConfigured, verifyRazorpayPayment, verifyRazorpayWebhook } from "../commerce/payments.js";
 import { clampInt } from "../commerce/util.js";
@@ -41,6 +41,11 @@ async function sessionUserId(c: Ctx): Promise<string | null> {
   if (!c.cookies["ls_session"] && !c.header("authorization")) return null;
   try { const p = await c.principal(); return p && p.via !== "key" ? p.user.id : null; } catch { return null; }
 }
+
+/** Orders on a hosted shop's sample catalogue are refused (see sampleCatalogue). */
+const assertRealCatalogue = (c: Ctx) => {
+  if (c.tenant && sampleCatalogue(c.svc, c.tenant)) throw new HttpError(409, "sample_products", "This shop is still being set up: its products are samples and can't be ordered yet.");
+};
 
 export function register(r: Router): void {
   /* ------------------------------ cart ------------------------------ */
@@ -119,7 +124,7 @@ export function register(r: Router): void {
       }
     }
     const cart = await loadCart(c);
-    await assertShopOpen(c.svc, c.tenant);
+    await assertShopOpen(c.svc, c.tenant); assertRealCatalogue(c);
     const res = await placeOrder(c.svc, c.tenant, {
       lines: cart.lines, input: body, userId: await sessionUserId(c), idempotencyKey: idemKey, requestHash,
       actor: isAiActor(c, body.actor) ? "ai" : "customer",
@@ -210,7 +215,7 @@ export function register(r: Router): void {
   r.post("/api/orders/chat", async (c) => {
     const b = await bodyZ(c, ChatOrderSchema, 8 * 1024);
     await rateLimit(c.svc, "chat-order-tenant", c.tenant.id, 300, 3600);
-    await assertShopOpen(c.svc, c.tenant);
+    await assertShopOpen(c.svc, c.tenant); assertRealCatalogue(c);
     const res = await placeChatOrder(c.svc, c.tenant, b);
     return ok({ ref: b.ref, orderNumber: res.order.number, token: res.token, total: res.order.total, currency: res.order.currency }, res.replay ? 200 : 201, res.replay ? { "idempotent-replay": "true" } : {});
   }, { rate: { limit: 10, windowSec: 60, name: "chat-order" }, maxBody: 8 * 1024 });
@@ -218,7 +223,7 @@ export function register(r: Router): void {
   r.post("/api/orders/own-payment", async (c) => {
     const b = await bodyZ(c, OwnPaymentOrderSchema, 8 * 1024);
     await rateLimit(c.svc, "own-payment-tenant", c.tenant.id, 300, 3600);
-    await assertShopOpen(c.svc, c.tenant);
+    await assertShopOpen(c.svc, c.tenant); assertRealCatalogue(c);
     const res = await placeOwnPaymentOrder(c.svc, c.tenant, b, { origin: c.header("origin"), requestOrigin: c.url.origin });
     const o = res.own;
     const common = { ref: b.ref, orderNumber: res.order.number, token: res.token, total: res.order.total, currency: res.order.currency, provider: o?.provider };
