@@ -15,8 +15,8 @@ import { platformConfirmMail } from "../mail/templates.js";
 import { sendMail } from "../mail/index.js";
 import { clearTenantCache, createTenant, normalizeSlug, slugAvailable, suggestSlug, updateTenant, type Tenant } from "../tenancy/tenants.js";
 import { getStorefront } from "../commerce/storefrontConfig.js";
-import { billingEnabled } from "../billing/index.js";
-import { checkoutInfo, checkoutStart, checkoutVerify, openCheckout } from "../billing/signupCheckout.js";
+import { billingEnabled, sampleCatalogue } from "../billing/index.js";
+import { HOLDS_SLUG_SQL, PURGE_SIGNUPS_SQL, REPLACE_SIGNUP_SQL, checkoutInfo, checkoutStart, checkoutVerify, openCheckout } from "../billing/signupCheckout.js";
 
 const NO_STORE = { "cache-control": "no-store" };
 const ok = (data: unknown, status = 200) => json(data, status, NO_STORE);
@@ -42,7 +42,7 @@ export function register(r: Router): void {
       name: shown || t.name,
       backend: backendOf(t),
       // a new shop starts with sample products until the owner connects their own: both apps label them clearly
-      sampleData: t.config.source.kind === "demo" && t.slug !== (c.svc.env.DEFAULT_TENANT ?? "demo"),
+      sampleData: sampleCatalogue(c.svc, t),
       ...(med ? { medusa: { baseUrl: med.baseUrl, publishableKey: med.publishableKey } } : {}),
       features: { ai: !!t.config.aiEnabled, google: isGoogleConfigured(cfg), mcp: !!t.config.mcpEnabled },
       aiCanCompletePayment: t.config.aiCanCompletePayment === true && t.config.hostedMedusa === true,
@@ -149,8 +149,8 @@ export function register(r: Router): void {
   const mailerReady = (c: Ctx) => (c.svc.env.MAILER ?? "console").toLowerCase() !== "console" || c.svc.env.NODE_ENV === "development";
   const SIGNUP_TTL = 24 * 3600;
   const nowSec = () => Math.floor(Date.now() / 1000);
-  const purgeExpired = (c: Ctx) => c.svc.db.run("DELETE FROM platform_signups WHERE expires_at < ? AND (rzp_subscription_id IS NULL OR tenant_id IS NOT NULL OR expires_at < ?)", nowSec(), nowSec() - 30 * 86400);
-  const pendingHolds = async (c: Ctx, slug: string) => !!(await c.svc.db.first("SELECT 1 AS x FROM platform_signups WHERE slug = ? AND expires_at >= ?", slug, nowSec()));
+  const purgeExpired = (c: Ctx) => c.svc.db.run(PURGE_SIGNUPS_SQL, nowSec());
+  const pendingHolds = async (c: Ctx, slug: string) => !!(await c.svc.db.first(HOLDS_SLUG_SQL, slug, nowSec()));
   const slugFree = async (c: Ctx, slug: string) => (await slugAvailable(c.svc, slug)) && !(await pendingHolds(c, slug));
   const suggestFree = async (c: Ctx, wanted: string) => {
     for (let i = 0; i < 5; i++) { const s = await suggestSlug(c.svc, i ? `${wanted}-${i}` : wanted); if (!(await pendingHolds(c, s))) return s; }
@@ -167,7 +167,7 @@ export function register(r: Router): void {
     const slug = normalizeSlug(name);
     const available = await slugFree(c, slug);
     return ok({ slug, available, suggestion: available ? slug : await suggestFree(c, name) });
-  }, { noTenant: true, rate: { limit: 30, windowSec: 60, name: "platform-check" } });
+  }, { noTenant: true, rate: { limit: 60, windowSec: 60, name: "platform-check" } });
 
   r.post("/api/platform/tenants", async (c) => {
     signupOn(c);
@@ -186,7 +186,7 @@ export function register(r: Router): void {
     const { storefrontUrl, adminUrl } = urlsFor(c, slug);
     const raw = randomToken(32);
     // one pending sign-up per email: a new attempt replaces the old one (and frees its subdomain)
-    await c.svc.db.run("DELETE FROM platform_signups WHERE email = ? AND rzp_subscription_id IS NULL", body.email);
+    await c.svc.db.run(REPLACE_SIGNUP_SQL, body.email, nowSec() - 90);
     try {
       await c.svc.db.run("INSERT INTO platform_signups (token_hash, slug, store_name, name, email, password_hash, created_at, expires_at) VALUES (?,?,?,?,?,?,?,?)",
         await sha256Hex(raw), slug, body.storeName, body.name, body.email, await hashPassword(body.password), new Date().toISOString(), nowSec() + SIGNUP_TTL);

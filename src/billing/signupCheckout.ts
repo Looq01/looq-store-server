@@ -24,6 +24,20 @@ export interface SignupRow {
   created_at: string; expires_at: number; verified: number; google_sub: string | null; checkout_hash: string | null;
   rzp_subscription_id: string | null; plan_id: string | null; claim_at: number; tenant_id: string | null;
 }
+
+/**
+ * Sign-up rows that may be deleted: expired and never given a subscription, or already turned into a shop.
+ * A row holding a subscription but no shop yet is kept (that customer may have paid); after 60 days it goes.
+ */
+export const PURGE_SIGNUPS_SQL = `DELETE FROM platform_signups WHERE expires_at < ?1 AND (
+  (rzp_subscription_id IS NULL AND (tenant_id IS NULL OR tenant_id NOT LIKE 'creating:%'))
+  OR (tenant_id IS NOT NULL AND tenant_id NOT LIKE 'creating:%')
+  OR (rzp_subscription_id IS NOT NULL AND tenant_id IS NULL AND expires_at < ?1 - 5184000))`;
+/** A sign-up holds its address while it is live, has a subscription, or is being / was turned into a shop. */
+export const HOLDS_SLUG_SQL = "SELECT 1 AS x FROM platform_signups WHERE slug = ?1 AND (expires_at >= ?2 OR rzp_subscription_id IS NOT NULL OR tenant_id IS NOT NULL)";
+/** Same e-mail signing up again replaces its old unpaid attempt, but never one whose payment is being set up. */
+export const REPLACE_SIGNUP_SQL = "DELETE FROM platform_signups WHERE email = ?1 AND rzp_subscription_id IS NULL AND tenant_id IS NULL AND claim_at < ?2";
+const PROVISION_HANDOFF_SEC = 15 * 60;
 interface RzpSub { id: string; status: string; notes?: Record<string, string> }
 
 const now = () => Math.floor(Date.now() / 1000);
@@ -34,14 +48,15 @@ const PAID = new Set(["authenticated", "active"]);
 /** Turns a confirmed sign-up into "ready to pay": returns the raw checkout token (only its hash is stored). */
 export async function openCheckout(svc: Services, tokenHash: string, extra: { googleSub?: string } = {}): Promise<string> {
   const raw = randomToken(32);
-  await svc.db.run("UPDATE platform_signups SET verified = 1, checkout_hash = ?, google_sub = COALESCE(?, google_sub), expires_at = ? WHERE token_hash = ?",
+  await svc.db.run("UPDATE platform_signups SET verified = 1, prev_checkout_hash = checkout_hash, checkout_hash = ?, google_sub = COALESCE(?, google_sub), expires_at = ? WHERE token_hash = ?",
     await sha256Hex(raw), extra.googleSub ?? null, now() + CHECKOUT_TTL, tokenHash);
   return raw;
 }
 
 async function rowForToken(svc: Services, raw: string): Promise<SignupRow> {
   if (!raw || raw.length > 200) throw notFound("checkout_not_found", "This checkout link isn't valid. Please sign up again.");
-  const row = await svc.db.first<SignupRow>("SELECT * FROM platform_signups WHERE checkout_hash = ?", await sha256Hex(raw));
+  const h = await sha256Hex(raw);
+  const row = await svc.db.first<SignupRow>("SELECT * FROM platform_signups WHERE checkout_hash = ? OR prev_checkout_hash = ?", h, h);
   if (!row || !row.verified) throw notFound("checkout_not_found", "This checkout link isn't valid. Please sign up again.");
   if (row.expires_at < now() && !row.tenant_id && !row.rzp_subscription_id) throw notFound("checkout_expired", "This checkout link has expired. Please sign up again.");
   return row;
@@ -58,11 +73,12 @@ export async function checkoutInfo(svc: Services, raw: string) {
     const sub = await rzp<RzpSub>(svc, "GET", `/subscriptions/${encodeURIComponent(row.rzp_subscription_id)}`).catch(() => null);
     if (sub && PAID.has(sub.status)) { await provisionSignup(svc, row).catch(() => null); row = await rowForToken(svc, raw); }
   }
-  const t = row.tenant_id && !row.tenant_id.startsWith("creating") ? await tenantBySlug(svc, row.slug) : null;
+  const creating = !!row.tenant_id?.startsWith("creating");
+  const t = row.tenant_id && !creating ? await tenantBySlug(svc, row.slug) : null;
   return {
     storeName: row.store_name, address: shopHost(svc, row.slug), email: row.email, name: row.name,
     priceMinor: priceMinor(svc), currency: "INR",
-    state: t ? "ready" : "pay",
+    state: t ? "ready" : creating ? "processing" : "pay",
     adminUrl: t ? `${adminBase(svc, t)}/login` : null,
   };
 }
@@ -99,7 +115,12 @@ export async function checkoutStart(svc: Services, raw: string): Promise<{ subsc
     await svc.db.run("UPDATE platform_signups SET claim_at = 0 WHERE token_hash = ? AND claim_at = ?", row.token_hash, ts);
     throw e;
   }
-  await svc.db.run("UPDATE platform_signups SET rzp_subscription_id = ?, plan_id = ?, claim_at = 0 WHERE token_hash = ? AND claim_at = ?", sub.id, planId, row.token_hash, ts);
+  const stored = (await svc.db.run("UPDATE platform_signups SET rzp_subscription_id = ?, plan_id = ?, claim_at = 0 WHERE token_hash = ? AND claim_at = ? AND rzp_subscription_id IS NULL", sub.id, planId, row.token_hash, ts)).changes === 1;
+  if (!stored) {
+    // another request took over our (slow) claim: never hand out a subscription we don't track
+    await rzp(svc, "POST", `/subscriptions/${encodeURIComponent(sub.id)}/cancel`, { cancel_at_cycle_end: 0 }).catch(() => {});
+    throw conflict("billing_in_progress", "We're already setting this up. Try again in a few seconds.");
+  }
   return out(sub.id);
 }
 
@@ -121,12 +142,16 @@ export async function provisionSignup(svc: Services, row: SignupRow): Promise<{ 
   try {
     let tenant: Tenant | null = null;
     try { tenant = await createTenant(svc, fresh.slug, fresh.store_name, { source: { kind: "demo" } }); }
-    catch {
+    catch (createErr) {
+      if (!/unique|constraint|taken|exists/i.test(createErr instanceof Error ? createErr.message : String(createErr))) throw createErr; // transient: retry later
       // an earlier attempt created it and died before recording it: adopt it only if it is clearly ours (owner = this e-mail, or nobody yet)
       const t = await tenantBySlug(svc, fresh.slug);
       const users = t ? await svc.db.first<{ n: number }>("SELECT COUNT(*) AS n FROM users WHERE tenant_id = ?", t.id) : null;
       const mine = t && (users?.n === 0 || (await findUserByEmail(svc, t.id, fresh.email)));
-      if (!t || !mine) throw new HttpError(409, "address_taken", "That address was taken");
+      if (!t || !mine) {
+        console.error(`[signup] PAID SIGN-UP BLOCKED: address ${fresh.slug} belongs to another shop (subscription ${fresh.rzp_subscription_id}). Refund or move it by hand.`);
+        throw new HttpError(409, "address_taken", "That address was taken. Our team has been alerted and will contact you.");
+      }
       tenant = t;
     }
     let owner = await findUserByEmail(svc, tenant.id, fresh.email);
@@ -167,14 +192,25 @@ export async function checkoutVerify(svc: Services, raw: string, b: { razorpay_p
   if (sub && !PAID.has(sub.status) && sub.status !== "created") throw new HttpError(402, "payment_not_completed", "Razorpay says this payment didn't complete. Nothing was charged for a shop.");
   const done = await provisionSignup(svc, row);
   if (!done) return { state: "processing" }; // the webhook is creating it right now: the page polls checkoutInfo
+  // the one-time sign-in only right after the shop was made: a replayed verify later just gets the login page
+  const provisionedAt = row.tenant_id && !row.tenant_id.startsWith("creating") ? row.expires_at - CHECKOUT_TTL : now();
+  if (now() - provisionedAt > PROVISION_HANDOFF_SEC) return { state: "ready", redirect: `${adminBase(svc, done.tenant)}/login` };
   const token = await issueToken(svc, done.tenant.id, done.ownerId, "handoff", 120);
   return { state: "ready", redirect: `${adminBase(svc, done.tenant)}/api/auth/handoff?token=${encodeURIComponent(token)}` };
 }
 
 /** Webhook path: a subscription we don't know as a shop yet may belong to a paid sign-up whose browser went away. */
 export async function handleSignupSubscription(svc: Services, subId: string): Promise<"provisioned" | "not_signup" | "not_paid" | "busy"> {
-  const row = await svc.db.first<SignupRow>("SELECT * FROM platform_signups WHERE rzp_subscription_id = ?", subId);
-  if (!row) return "not_signup";
+  let row = await svc.db.first<SignupRow>("SELECT * FROM platform_signups WHERE rzp_subscription_id = ?", subId);
+  if (!row) {
+    // a subscription whose id never got stored (request died after creating it): find its sign-up from the notes
+    const sub = await rzp<RzpSub>(svc, "GET", `/subscriptions/${encodeURIComponent(subId)}`).catch(() => null);
+    const prefix = sub?.notes?.signup;
+    if (!prefix || !/^[0-9a-f]{24}$/.test(prefix) || !PAID.has(sub!.status)) return "not_signup";
+    await svc.db.run("UPDATE platform_signups SET rzp_subscription_id = ? WHERE substr(token_hash, 1, 24) = ? AND rzp_subscription_id IS NULL AND tenant_id IS NULL", subId, prefix);
+    row = await svc.db.first<SignupRow>("SELECT * FROM platform_signups WHERE rzp_subscription_id = ?", subId);
+    if (!row) return "not_signup";
+  }
   if (row.tenant_id && !row.tenant_id.startsWith("creating")) return "provisioned";
   const sub = await rzp<RzpSub>(svc, "GET", `/subscriptions/${encodeURIComponent(subId)}`);
   if (!PAID.has(sub.status)) return "not_paid";
