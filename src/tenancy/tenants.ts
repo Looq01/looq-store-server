@@ -83,7 +83,16 @@ export async function updateTenant(svc: Services, t: Tenant, patch: { name?: str
 }
 
 /** Subdomain rules: 3–40 chars, a–z 0–9 and dashes, not reserved. */
-const RESERVED = new Set(["www", "api", "admin", "app", "mail", "static", "assets", "cdn", "store", "shop", "dashboard", "login", "signup", "help", "support"]);
+const RESERVED = new Set([
+  "www", "api", "admin", "app", "mail", "static", "assets", "cdn", "store", "shop", "dashboard", "login", "signup", "help", "support",
+  // brand, money and trust words that would make convincing phishing addresses
+  "looq", "looqstore", "official", "team", "staff", "security", "secure", "account", "accounts", "auth", "oauth", "sso", "verify",
+  "billing", "pay", "payment", "payments", "checkout", "invoice", "invoices", "refund", "refunds", "razorpay", "stripe", "upi", "bank", "wallet",
+  // infrastructure and site sections
+  "docs", "doc", "blog", "status", "about", "pricing", "legal", "terms", "privacy", "contact", "careers", "press", "news",
+  "test", "dev", "staging", "beta", "demo-admin", "preview", "sandbox", "mcp", "webhook", "webhooks", "smtp", "imap", "pop", "ftp",
+  "mx", "ns", "ns1", "ns2", "autodiscover", "autoconfig", "email", "root", "system", "platform", "console", "portal", "cpanel",
+]);
 const ADMIN_SUFFIX = "-admin";
 export const normalizeSlug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
 export async function slugAvailable(svc: Services, slug: string): Promise<boolean> {
