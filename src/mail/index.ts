@@ -39,6 +39,7 @@ export async function sendMail(svc: Services, m: MailMessage): Promise<void> {
     const res = await fetch("https://api.resend.com/emails", {
       method: "POST",
       headers: { authorization: `Bearer ${svc.env.RESEND_API_KEY}`, "content-type": "application/json" },
+      signal: AbortSignal.timeout(10_000),
       body: JSON.stringify({
         from: fromHeader(svc.env.MAIL_FROM, m.fromName), to: [m.to], subject: m.subject, text: m.text,
         ...(m.html ? { html: m.html } : {}),

@@ -100,11 +100,13 @@ function viewOf(svc: Services, t: Tenant, row: Row | null): BillingView {
     return { enabled: false, state: "free", canSell: true, ...base, trialEndsAt: null, currentEnd: null, accessUntil: null, subscriptionStatus: null, trialAvailable: false };
   const ts = now(), s = row?.status ?? null;
   const trialEnd = row?.trial_ends_at ?? null, curEnd = row?.current_end ?? null;
-  const paidUntil = Math.max(trialEnd ?? 0, curEnd ?? 0) || null;
+  // a trial date only counts once a card was actually authorised; a never-paid subscription grants nothing
+  const everAuthorised = (row?.paid_count ?? 0) > 0 || s === "authenticated" || s === "active" || s === "pending" || s === "halted";
+  const paidUntil = Math.max(everAuthorised ? trialEnd ?? 0 : 0, curEnd ?? 0) || null;
   let state: BillingState = "needs_card", accessUntil: number | null = null;
   if (s === "authenticated") { state = trialEnd && ts < trialEnd ? "trial" : "past_due"; accessUntil = trialEnd ? trialEnd + GRACE_DAYS * DAY : (row?.created_at ?? ts) + DAY; }
   else if (s === "active") { state = "active"; accessUntil = (paidUntil ?? ts) + GRACE_DAYS * DAY; }
-  else if (s === "pending") { state = "past_due"; accessUntil = (paidUntil ?? ts) + GRACE_DAYS * DAY; }
+  else if (s === "pending" || s === "halted") { state = "past_due"; accessUntil = (paidUntil ?? ts) + GRACE_DAYS * DAY; }
   else if (s && FINAL.has(s)) { accessUntil = paidUntil; state = paidUntil && ts < paidUntil ? "ending" : "inactive"; }
   const canSell = accessUntil !== null && ts < accessUntil;
   return { enabled: true, state, canSell, ...base, trialEndsAt: trialEnd, currentEnd: curEnd, accessUntil, subscriptionStatus: s, trialAvailable: !trialEnd && trialDays(svc) > 0 };
@@ -136,7 +138,7 @@ export async function syncSubscription(svc: Services, tenantId: string, subId: s
   if (sub.id !== subId || (sub.notes?.tenant_id && sub.notes.tenant_id !== tenantId)) throw new HttpError(409, "billing_mismatch", "Subscription does not belong to this shop");
   // only a NEWER snapshot may replace the stored one: two syncs racing can't leave the older answer behind
   await svc.db.run(
-    `UPDATE billing_subscriptions SET status = ?, current_end = ?, paid_count = ?, synced_at = ?, updated_at = ?
+    `UPDATE billing_subscriptions SET status = ?, current_end = COALESCE(?, current_end), paid_count = MAX(paid_count, ?), synced_at = ?, updated_at = ?
      WHERE tenant_id = ? AND rzp_subscription_id = ? AND synced_at <= ?`,
     sub.status, sub.current_end ?? null, sub.paid_count ?? 0, fetchedAt, now(), tenantId, subId, fetchedAt);
   if ((sub.status === "active" || sub.status === "authenticated") && (sub.paid_count ?? 0) >= 1) await sendPaidOnce(svc, tenantId, subId);
@@ -144,16 +146,22 @@ export async function syncSubscription(svc: Services, tenantId: string, subId: s
 
 /** "Payment received" e-mail, exactly once per subscription (the INSERT OR IGNORE is the lock: verify, webhook and resync may all get here). */
 async function sendPaidOnce(svc: Services, tenantId: string, subId: string): Promise<void> {
+  const key = `mail:paid:${subId}`;
+  if ((await svc.db.run("INSERT OR IGNORE INTO billing_meta (key, value) VALUES (?, ?)", key, String(now()))).changes !== 1) return;
   try {
-    if ((await svc.db.run("INSERT OR IGNORE INTO billing_meta (key, value) VALUES (?, ?)", `mail:paid:${subId}`, String(now()))).changes !== 1) return;
     const t = await svc.db.first<{ slug: string; name: string }>("SELECT slug, name FROM tenants WHERE id = ?", tenantId);
     const owner = await svc.db.first<{ email: string; name: string }>("SELECT email, name FROM users WHERE tenant_id = ? AND role = 'admin' ORDER BY rowid LIMIT 1", tenantId);
-    if (!t || !owner) return;
+    if (!t || !owner) throw new Error("shop or owner not ready");
     const shop = (svc.env.STOREFRONT_URL ?? "").replace(/\{slug\}/g, t.slug) || (svc.env.BASE_DOMAIN ? `https://${t.slug}.${svc.env.BASE_DOMAIN}` : "");
     const admin = (svc.env.ADMIN_URL ?? "").replace(/\{slug\}/g, t.slug) || (svc.env.BASE_DOMAIN ? `https://${t.slug}-admin.${svc.env.BASE_DOMAIN}` : "");
-    const amount = `\u20B9${Math.round(priceMinor(svc) / 100)}`;
+    const minor = priceMinor(svc);
+    const amount = `\u20B9${(minor / 100).toFixed(minor % 100 ? 2 : 0)}`;
     await sendMail(svc, { ...planPaidMail(owner.email, owner.name, t.name, shop, admin, amount), fromName: "looq store" });
-  } catch (e) { console.error("[billing] paid mail failed:", e instanceof Error ? e.message : "error"); }
+  } catch (e) {
+    // give the lock back so the next sync (webhook retry, page load) tries again instead of never sending
+    await svc.db.run("DELETE FROM billing_meta WHERE key = ?", key).catch(() => {});
+    console.error("[billing] paid mail failed:", e instanceof Error ? e.message : "error");
+  }
 }
 
 /* ------------------------------ owner actions ------------------------------ */
@@ -178,10 +186,23 @@ export async function startSubscription(svc: Services, t: Tenant, owner: { email
   const ts = now();
   let row = await getRow(svc, t.id);
 
-  if (row && ["authenticated", "active", "pending"].includes(row.status)) throw conflict("already_subscribed", "Your plan is already active");
+  if (row && ["authenticated", "active", "pending"].includes(row.status)) {
+    if (viewOf(svc, t, row).canSell) throw conflict("already_subscribed", "Your plan is already active");
+    // lapsed (payment retries ran past the grace period): stop the old subscription so a fresh one can't double-charge
+    if (row.rzp_subscription_id) await rzp(svc, "POST", `/subscriptions/${encodeURIComponent(row.rzp_subscription_id)}/cancel`, { cancel_at_cycle_end: 0 }).catch(() => {});
+  }
   // created but not paid yet: hand the same one back while it can still be paid
   if (row?.status === "created" && row.rzp_subscription_id && ts - row.updated_at < 6 * 3600)
     return { subscriptionId: row.rzp_subscription_id, keyId, trial: !!row.trial_ends_at && row.trial_ends_at > ts, trialDays: trialDays(svc), priceMinor: priceMinor(svc) };
+  if (row?.status === "created" && row.rzp_subscription_id) {
+    // replacing an old unpaid checkout: if it was paid meanwhile keep it, otherwise cancel it so it can never charge
+    const old = await rzp<RzpSub>(svc, "GET", `/subscriptions/${encodeURIComponent(row.rzp_subscription_id)}`);
+    if (["authenticated", "active", "pending"].includes(old.status)) {
+      await syncSubscription(svc, t.id, row.rzp_subscription_id);
+      throw conflict("already_subscribed", "Your plan is already active");
+    }
+    if (old.status === "created") await rzp(svc, "POST", `/subscriptions/${encodeURIComponent(row.rzp_subscription_id)}/cancel`, { cancel_at_cycle_end: 0 }).catch(() => {});
+  }
   if (row?.status === "creating" && ts - row.updated_at < CLAIM_STALE_SEC) throw conflict("billing_in_progress", "We're already setting this up. Try again in a few seconds.");
 
   // claim the shop's single slot: INSERT for a new shop, compare-and-swap for an old row. Exactly one request wins.
@@ -211,8 +232,8 @@ export async function startSubscription(svc: Services, t: Tenant, owner: { email
     throw e;
   }
   await svc.db.run(
-    "UPDATE billing_subscriptions SET status = 'created', rzp_subscription_id = ?, plan_id = ?, trial_ends_at = COALESCE(trial_ends_at, ?), current_end = NULL, paid_count = 0, synced_at = 0, updated_at = ? WHERE tenant_id = ? AND status = 'creating'",
-    sub.id, planId, trialEnd, now(), t.id);
+    "UPDATE billing_subscriptions SET status = 'created', rzp_subscription_id = ?, plan_id = ?, trial_ends_at = COALESCE(trial_ends_at, ?), current_end = NULL, paid_count = 0, synced_at = 0, created_at = ?, updated_at = ? WHERE tenant_id = ? AND status = 'creating'",
+    sub.id, planId, trialEnd, now(), now(), t.id);
   return { subscriptionId: sub.id, keyId, trial: !!trialEnd, trialDays: trialDays(svc), priceMinor: priceMinor(svc) };
 }
 
@@ -258,17 +279,14 @@ export async function handleBillingWebhook(svc: Services, raw: string, signature
     let r: string;
     try { r = await handleSignupSubscription(svc, subId); }
     catch (e) { throw e instanceof HttpError ? e : new HttpError(502, "gateway_error", "Sign-up provisioning failed, retry later"); }
+    if (r === "busy") throw new HttpError(503, "busy", "Sign-up is being created, retry later"); // non-2xx so Razorpay retries
     return r === "not_signup" ? { ok: true, ignored: "unknown_subscription" } : { ok: true, signup: r };
   }
 
-  const id = (eventId || "").slice(0, 120);
-  if (id && (await svc.db.run("INSERT OR IGNORE INTO billing_events (event_id, received_at) VALUES (?, ?)", id, now())).changes === 0) return { ok: true, duplicate: true };
+  // no event-id dedupe: the sync re-fetches from Razorpay and is idempotent, so a replay is harmless and a
+  // retry after a sync that died half-way still gets processed
+  void eventId;
   try { await syncSubscription(svc, row.tenant_id, subId); }
-  catch (e) {
-    // forget the event so Razorpay's retry is processed, and answer non-2xx so it does retry
-    if (id) await svc.db.run("DELETE FROM billing_events WHERE event_id = ?", id);
-    throw e instanceof HttpError ? e : new HttpError(502, "gateway_error", "Sync failed, retry later");
-  }
-  if (Math.random() < 0.02) await svc.db.run("DELETE FROM billing_events WHERE received_at < ?", now() - 30 * DAY).catch(() => {});
+  catch (e) { throw e instanceof HttpError ? e : new HttpError(502, "gateway_error", "Sync failed, retry later"); }
   return { ok: true };
 }
