@@ -224,5 +224,91 @@ await t("paid upfront (no trial): the first charge happens at checkout", async (
   assert.equal(v.json.state, "active"); assert.equal(await paused("shop3"), false);
 });
 
+/* ---------------- pay-first sign-up: no shop, no subdomain until the first payment is confirmed ---------------- */
+const { createHash } = await import("node:crypto");
+const { hashPassword } = await dist("crypto/index.js");
+const sha = (s) => createHash("sha256").update(s).digest("hex");
+svc.env.PLATFORM_SIGNUP = "true";
+const pub = (path, body) => call("POST", path, { admin: false, tenant: undefined, body });
+
+await t("pay-first: the e-mail link goes to looqstore.com/checkout and creates NO shop", async () => {
+  const raw = `signup-payfirst-${Date.now()}`;
+  await db.run("INSERT INTO platform_signups (token_hash, slug, store_name, name, email, password_hash, created_at, expires_at) VALUES (?,?,?,?,?,?,?,?)",
+    sha(raw), "payfirst", "Pay First", "Owner", "owner@payfirst.test", await hashPassword("pw-123456789"), new Date().toISOString(), now() + 3600);
+  const res = await handle(new Request(`http://localhost/api/platform/verify?token=${raw}`, { headers: { "x-forwarded-for": "10.9.0.1" }, redirect: "manual" }), svc);
+  assert.equal(res.status, 302);
+  const where = res.headers.get("location");
+  assert.match(where, /^https:\/\/looqstore\.com\/checkout#[A-Za-z0-9_-]{20,}$/);
+  assert.equal(await tenantBySlug(svc, "payfirst"), null, "no shop before payment");
+  globalThis.__payfirst = where.split("#")[1];
+  const info = await pub("/api/platform/checkout/info", { token: globalThis.__payfirst });
+  assert.equal(info.status, 200, info.text); assert.equal(info.json.state, "pay"); assert.equal(info.json.storeName, "Pay First");
+  const check = await call("GET", "/api/platform/subdomain-check?name=payfirst", { admin: false, tenant: undefined });
+  assert.equal(check.json.available, false, "the address stays reserved while they pay");
+});
+
+await t("pay-first: start is idempotent and creates ONE subscription under parallel clicks", async () => {
+  const token = globalThis.__payfirst, before = rz.creates.length;
+  const [a, b] = await Promise.all([pub("/api/platform/checkout/start", { token }), pub("/api/platform/checkout/start", { token })]);
+  const ok = [a, b].filter((r) => r.status === 200);
+  assert.ok(ok.length >= 1, `${a.status} ${b.status}`);
+  assert.ok([a, b].every((r) => r.status === 200 || r.json?.error?.code === "billing_in_progress"));
+  assert.equal(rz.creates.length - before, 1, "exactly one subscription created");
+  const again = await pub("/api/platform/checkout/start", { token });
+  assert.equal(again.json.subscriptionId, ok[0].json.subscriptionId, "same unpaid subscription handed back");
+  assert.equal(rz.creates.at(-1).notes.shop, "payfirst"); assert.equal(rz.creates.at(-1).start_at, undefined);
+  globalThis.__payfirstSub = again.json.subscriptionId;
+});
+
+await t("pay-first: a forged payment creates nothing; a real one creates the shop once and signs the owner in", async () => {
+  const token = globalThis.__payfirst, sub = globalThis.__payfirstSub;
+  const bad = await pub("/api/platform/checkout/verify", { token, razorpay_payment_id: "pay_FAKE000001", razorpay_subscription_id: sub, razorpay_signature: "0".repeat(64) });
+  assert.equal(bad.status, 400); assert.equal(await tenantBySlug(svc, "payfirst"), null);
+  rz.subs.get(sub).status = "active"; rz.subs.get(sub).current_end = now() + 30 * 86400; rz.subs.get(sub).paid_count = 1;
+  const body = { token, razorpay_payment_id: "pay_REAL000001", razorpay_subscription_id: sub, razorpay_signature: sign("pay_REAL000001", sub) };
+  const [v1, v2] = await Promise.all([pub("/api/platform/checkout/verify", body), pub("/api/platform/checkout/verify", body)]);
+  assert.ok([v1, v2].some((v) => v.json?.state === "ready"), `${v1.text} ${v2.text}`);
+  const ready = [v1, v2].find((v) => v.json?.state === "ready");
+  assert.match(ready.json.redirect, /\/api\/auth\/handoff\?token=/);
+  assert.equal((await db.first("SELECT COUNT(*) AS n FROM tenants WHERE slug = 'payfirst'")).n, 1, "one shop");
+  const t1 = await tenantBySlug(svc, "payfirst");
+  assert.equal((await db.first("SELECT role, email_verified FROM users WHERE tenant_id = ?", t1.id)).role, "admin");
+  assert.equal((await db.first("SELECT status FROM billing_subscriptions WHERE tenant_id = ?", t1.id)).status, "active");
+  assert.equal(await paused("payfirst"), false, "paid shop is open");
+  const again = await pub("/api/platform/checkout/verify", body);
+  assert.equal(again.json.state, "ready"); assert.equal((await db.first("SELECT COUNT(*) AS n FROM tenants WHERE slug = 'payfirst'")).n, 1);
+  assert.equal((await pub("/api/platform/checkout/info", { token })).json.state, "ready");
+});
+
+await t("pay-first: browser closed after paying -> the webhook creates the shop on its own", async () => {
+  const raw = `signup-hooked-${Date.now()}`;
+  await db.run("INSERT INTO platform_signups (token_hash, slug, store_name, name, email, password_hash, created_at, expires_at) VALUES (?,?,?,?,?,?,?,?)",
+    sha(raw), "hooked", "Hooked", "Owner", "owner@hooked.test", await hashPassword("pw-123456789"), new Date().toISOString(), now() + 3600);
+  const res = await handle(new Request(`http://localhost/api/platform/verify?token=${raw}`, { headers: { "x-forwarded-for": "10.9.0.2" }, redirect: "manual" }), svc);
+  const token = res.headers.get("location").split("#")[1];
+  const s = await pub("/api/platform/checkout/start", { token });
+  rz.subs.get(s.json.subscriptionId).status = "active";
+  const h = await hook(subEvent(s.json.subscriptionId, "subscription.activated"), `evt_signup_${Date.now()}`);
+  assert.equal(h.status, 200, h.text); assert.equal(h.json.signup, "provisioned");
+  assert.ok(await tenantBySlug(svc, "hooked"), "shop created by the webhook");
+  assert.equal((await pub("/api/platform/checkout/info", { token })).json.state, "ready");
+  const dup = await hook(subEvent(s.json.subscriptionId, "subscription.charged"), `evt_signup2_${Date.now()}`);
+  assert.equal(dup.status, 200); assert.equal((await db.first("SELECT COUNT(*) AS n FROM tenants WHERE slug = 'hooked'")).n, 1);
+});
+
+await t("pay-first: an unpaid subscription never creates a shop (webhook or verify)", async () => {
+  const raw = `signup-unpaid-${Date.now()}`;
+  await db.run("INSERT INTO platform_signups (token_hash, slug, store_name, name, email, password_hash, created_at, expires_at) VALUES (?,?,?,?,?,?,?,?)",
+    sha(raw), "unpaid", "Unpaid", "Owner", "owner@unpaid.test", await hashPassword("pw-123456789"), new Date().toISOString(), now() + 3600);
+  const res = await handle(new Request(`http://localhost/api/platform/verify?token=${raw}`, { headers: { "x-forwarded-for": "10.9.0.3" }, redirect: "manual" }), svc);
+  const token = res.headers.get("location").split("#")[1];
+  const s = await pub("/api/platform/checkout/start", { token });
+  const h = await hook(subEvent(s.json.subscriptionId, "subscription.pending"), `evt_unpaid_${Date.now()}`);
+  assert.equal(h.json.signup, "not_paid"); assert.equal(await tenantBySlug(svc, "unpaid"), null);
+  rz.subs.get(s.json.subscriptionId).status = "halted";
+  const v = await pub("/api/platform/checkout/verify", { token, razorpay_payment_id: "pay_HALT000001", razorpay_subscription_id: s.json.subscriptionId, razorpay_signature: sign("pay_HALT000001", s.json.subscriptionId) });
+  assert.equal(v.status, 402); assert.equal(await tenantBySlug(svc, "unpaid"), null);
+});
+
 say(`billing: ${passed} passed`);
 if (process.exitCode) say("billing tests FAILED");
