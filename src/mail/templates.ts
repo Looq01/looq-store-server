@@ -88,7 +88,17 @@ export function verifyEmailMail(store: string, to: string, name: string, url: st
   return { to, subject: `Confirm your email for ${store}`, tag: "verify", ...l };
 }
 
-export function platformConfirmMail(storeName: string, to: string, name: string, address: string, url: string): MailMessage {
+export function platformConfirmMail(storeName: string, to: string, name: string, address: string, url: string, payFirst = false): MailMessage {
+  if (payFirst) {
+    const l = layout({
+      store: "looq store", preheader: `Confirm your email, then ${storeName} goes live at ${address}.`, heading: "Confirm your email",
+      lines: [`Hi ${name},`, `Confirm this is your email address. Next you pay for your first month, and ${storeName} goes live at ${address} straight away.`],
+      cta: { label: "Confirm my email", url },
+      after: ["The link expires in 24 hours. Until then the address is held for you."],
+      foot: "You're receiving this because this address was used to sign up at looqstore.com. If that wasn't you, ignore this email: nothing is created and nothing is charged.",
+    });
+    return { to, subject: `Confirm your email for ${storeName}`, tag: "platform-confirm", ...l };
+  }
   const l = layout({
     store: "looq store", preheader: `Confirm your email and ${storeName} goes live at ${address}.`, heading: "Confirm your email to create your shop",
     lines: [`Hi ${name},`, `You're one click away from your shop ${storeName} at ${address}. Confirm this is your email address and we'll create it right away.`],
@@ -97,6 +107,19 @@ export function platformConfirmMail(storeName: string, to: string, name: string,
     foot: "You're receiving this because this address was used to sign up at looqstore.com. If that wasn't you, ignore this email and no shop will be created.",
   });
   return { to, subject: `Confirm your email to create ${storeName}`, tag: "platform-confirm", ...l };
+}
+
+/** First payment confirmed: a plain confirmation (Razorpay sends its own payment receipt). */
+export function planPaidMail(to: string, name: string, storeName: string, shopUrl: string, adminUrl: string, amount: string): MailMessage {
+  const l = layout({
+    store: "looq store", preheader: `Payment received. ${storeName} is live at ${shopUrl.replace(/^https?:\/\//, "")}.`, heading: "Payment received: your shop is live",
+    lines: [`Hi ${name || "there"},`, `Thank you! We received ${amount} for the looq store Hosted plan, and ${storeName} is now open at ${shopUrl.replace(/^https?:\/\//, "")}.`,
+      "Next: sign in to your admin and connect your Google Sheet, Excel or CSV file. Until then your shop shows sample products."],
+    cta: { label: "Open my shop admin", url: adminUrl },
+    after: ["Your plan renews monthly. You can see or cancel it any time in Settings, Plan & billing.", "Razorpay sends the payment receipt separately."],
+    foot: "You're receiving this because you bought the looq store Hosted plan.",
+  });
+  return { to, subject: `Payment received: ${storeName} is live`, tag: "plan-paid", ...l };
 }
 
 export function alreadyRegisteredMail(store: string, to: string, resetUrl: string): MailMessage {

@@ -24,6 +24,8 @@ import type { Tenant } from "../tenancy/tenants.js";
 import { HttpError, conflict, unavailable } from "../http/errors.js";
 import { hmacHex, safeEqual } from "../crypto/index.js";
 import { isTrue } from "../env.js";
+import { sendMail } from "../mail/index.js";
+import { planPaidMail } from "../mail/templates.js";
 
 const API = "https://api.razorpay.com/v1";
 const DAY = 86400;
@@ -55,7 +57,7 @@ export const priceMinor = (svc: Services) => { const n = Number(svc.env.BILLING_
 export const trialDays = (svc: Services) => { const n = Number(svc.env.BILLING_TRIAL_DAYS ?? 0); return Number.isInteger(n) && n >= 0 && n <= 60 ? n : 0; };
 
 /* ------------------------------ Razorpay calls (billing keys) ------------------------------ */
-async function rzp<T>(svc: Services, method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
+export async function rzp<T>(svc: Services, method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
   const id = svc.env.BILLING_RAZORPAY_KEY_ID, secret = svc.env.BILLING_RAZORPAY_KEY_SECRET;
   if (!id || !secret) throw unavailable("billing_not_configured", "Billing is not configured on this server");
   let res: Response;
@@ -77,7 +79,7 @@ async function rzp<T>(svc: Services, method: "GET" | "POST", path: string, body?
 }
 
 /** The monthly plan for this key + price, created once and remembered. A lost race only leaves an unused plan behind. */
-async function ensurePlan(svc: Services): Promise<string> {
+export async function ensurePlan(svc: Services): Promise<string> {
   const key = `plan:${svc.env.BILLING_RAZORPAY_KEY_ID}:${priceMinor(svc)}:INR:monthly`;
   const hit = await svc.db.first<{ value: string }>("SELECT value FROM billing_meta WHERE key = ?", key);
   if (hit) return hit.value;
@@ -114,6 +116,11 @@ export async function assertShopOpen(svc: Services, t: Tenant): Promise<void> {
   if (!viewOf(svc, t, await getRow(svc, t.id)).canSell) throw new HttpError(402, "shop_paused", "This shop isn't taking orders right now. Please try again later.");
 }
 
+/** A hosted shop still on the sample catalogue can't take orders: nobody should pay for a product that doesn't exist. */
+export function sampleCatalogue(svc: Services, t: Tenant): boolean {
+  return billingEnabled(svc) && !exempt(svc, t) && t.config.source.kind === "demo" && t.slug !== (svc.env.DEFAULT_TENANT ?? "demo");
+}
+
 /** The public shop (not its admin) stays hidden until the owner has paid, and again once access has lapsed. */
 export async function assertShopVisible(svc: Services, t: Tenant): Promise<void> {
   if (!billingEnabled(svc) || exempt(svc, t)) return;
@@ -132,6 +139,21 @@ export async function syncSubscription(svc: Services, tenantId: string, subId: s
     `UPDATE billing_subscriptions SET status = ?, current_end = ?, paid_count = ?, synced_at = ?, updated_at = ?
      WHERE tenant_id = ? AND rzp_subscription_id = ? AND synced_at <= ?`,
     sub.status, sub.current_end ?? null, sub.paid_count ?? 0, fetchedAt, now(), tenantId, subId, fetchedAt);
+  if ((sub.status === "active" || sub.status === "authenticated") && (sub.paid_count ?? 0) >= 1) await sendPaidOnce(svc, tenantId, subId);
+}
+
+/** "Payment received" e-mail, exactly once per subscription (the INSERT OR IGNORE is the lock: verify, webhook and resync may all get here). */
+async function sendPaidOnce(svc: Services, tenantId: string, subId: string): Promise<void> {
+  try {
+    if ((await svc.db.run("INSERT OR IGNORE INTO billing_meta (key, value) VALUES (?, ?)", `mail:paid:${subId}`, String(now()))).changes !== 1) return;
+    const t = await svc.db.first<{ slug: string; name: string }>("SELECT slug, name FROM tenants WHERE id = ?", tenantId);
+    const owner = await svc.db.first<{ email: string; name: string }>("SELECT email, name FROM users WHERE tenant_id = ? AND role = 'admin' ORDER BY rowid LIMIT 1", tenantId);
+    if (!t || !owner) return;
+    const shop = (svc.env.STOREFRONT_URL ?? "").replace(/\{slug\}/g, t.slug) || (svc.env.BASE_DOMAIN ? `https://${t.slug}.${svc.env.BASE_DOMAIN}` : "");
+    const admin = (svc.env.ADMIN_URL ?? "").replace(/\{slug\}/g, t.slug) || (svc.env.BASE_DOMAIN ? `https://${t.slug}-admin.${svc.env.BASE_DOMAIN}` : "");
+    const amount = `\u20B9${Math.round(priceMinor(svc) / 100)}`;
+    await sendMail(svc, { ...planPaidMail(owner.email, owner.name, t.name, shop, admin, amount), fromName: "looq store" });
+  } catch (e) { console.error("[billing] paid mail failed:", e instanceof Error ? e.message : "error"); }
 }
 
 /* ------------------------------ owner actions ------------------------------ */
@@ -230,7 +252,14 @@ export async function handleBillingWebhook(svc: Services, raw: string, signature
   const subId = String(ev?.payload?.subscription?.entity?.id ?? ev?.payload?.payment?.entity?.subscription_id ?? "");
   if (!subId) return { ok: true, ignored: "no_subscription" };
   const row = await svc.db.first<{ tenant_id: string }>("SELECT tenant_id FROM billing_subscriptions WHERE rzp_subscription_id = ?", subId);
-  if (!row) return { ok: true, ignored: "unknown_subscription" };
+  if (!row) {
+    // a pay-first sign-up whose browser went away after paying: create its shop now
+    const { handleSignupSubscription } = await import("./signupCheckout.js");
+    let r: string;
+    try { r = await handleSignupSubscription(svc, subId); }
+    catch (e) { throw e instanceof HttpError ? e : new HttpError(502, "gateway_error", "Sign-up provisioning failed, retry later"); }
+    return r === "not_signup" ? { ok: true, ignored: "unknown_subscription" } : { ok: true, signup: r };
+  }
 
   const id = (eventId || "").slice(0, 120);
   if (id && (await svc.db.run("INSERT OR IGNORE INTO billing_events (event_id, received_at) VALUES (?, ?)", id, now())).changes === 0) return { ok: true, duplicate: true };
