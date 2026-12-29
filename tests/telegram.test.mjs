@@ -61,7 +61,7 @@ async function call(method, path, { body, headers = {}, raw } = {}) {
 }
 let updateId = 1000;
 const hook = (update, secret = SECRET) => call("POST", "/api/integrations/telegram/webhook", { body: update, headers: secret === null ? {} : { "x-telegram-bot-api-secret-token": secret } });
-const freshWindow = (o) => { if (!o.keepKv) svc.kv = new MemoryKv(); }; // each simulated message starts with fresh rate-limit windows unless a test is about rate limits
+const freshWindow = async (o) => { if (!o.keepKv) { svc.kv = new MemoryKv(); await db.run("DELETE FROM counters"); } }; // each simulated message starts with fresh rate-limit windows unless a test is about rate limits
 const say = (chat, text, o = {}) => (freshWindow(o), hook({ update_id: o.id ?? ++updateId, message: { from: { id: o.from ?? chat, username: o.username ?? `user${chat}` }, chat: { id: chat, type: o.type ?? "private" }, text } }));
 const tap = (chat, data, o = {}) => (freshWindow(o), hook({ update_id: o.id ?? ++updateId, callback_query: { id: `cb${updateId}`, from: { id: o.from ?? chat }, message: { chat: { id: chat, type: "private" } }, data } }));
 const sentTo = (chat) => tgCalls.filter((c) => c.method === "sendMessage" && String(c.body.chat_id) === String(chat));
@@ -540,7 +540,7 @@ test("integration audit holds who/what/when and no secrets", async () => {
 test("disconnect + revoked admin", async () => {
   assert.equal((await call("DELETE", "/api/admin/integrations/telegram", { headers: auth(ADMIN2) })).status, 204);
   assert.equal((await call("GET", "/api/admin/integrations/telegram", { headers: auth(ADMIN2) })).json.mine.connected, false);
-  svc.kv = new MemoryKv(); // fresh rate-limit windows
+  svc.kv = new MemoryKv(); await db.run("DELETE FROM counters"); // fresh rate-limit windows
   tgCalls.length = 0;
   await say(3003, "/today");
   assert.match(textOf(lastTo(3003)), /isn't linked/);

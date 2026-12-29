@@ -5,6 +5,7 @@
  */
 import type { Services } from "../services.js";
 import { HttpError } from "../http/errors.js";
+import { bumpCounter as bumpCounterDb } from "../storage/counters.js";
 import { basicAnswer, detectTopic, factSheet, pricingFor, suggestionsFor, SYSTEM_RULES, supportEmail } from "./knowledge.js";
 
 export const MODEL = "@cf/meta/llama-3.1-8b-instruct";
@@ -19,16 +20,7 @@ export interface ChatReply { reply: string; suggestions: string[]; mode: "ai" | 
 const day = () => new Date().toISOString().slice(0, 10);
 const secondsToMidnightUtc = () => { const n = new Date(); return Math.max(1, Math.ceil((Date.UTC(n.getUTCFullYear(), n.getUTCMonth(), n.getUTCDate() + 1) - n.getTime()) / 1000)); };
 
-/** Expiring counter in D1 (an atomic upsert; D1's free daily writes are 100x KV's). Returns the new count. */
-export async function bumpCounter(svc: Services, key: string, ttlSec: number): Promise<number> {
-  const now = Math.floor(Date.now() / 1000);
-  if (Math.random() < 0.01) await svc.db.run("DELETE FROM counters WHERE exp < ?", now).catch(() => {});
-  const r = await svc.db.first<{ n: number }>(
-    "INSERT INTO counters (k, n, exp) VALUES (?, 1, ?) ON CONFLICT(k) DO UPDATE SET n = CASE WHEN counters.exp < ? THEN 1 ELSE counters.n + 1 END, exp = CASE WHEN counters.exp < ? THEN excluded.exp ELSE counters.exp END RETURNING n",
-    key, now + ttlSec, now, now,
-  ).catch(() => null);
-  return Number(r?.n ?? 0);
-}
+const bumpCounter = (svc: Services, key: string, ttl: number) => bumpCounterDb(svc.db, key, ttl);
 const bump = (svc: Services, key: string) => bumpCounter(svc, `${key}:${day()}`, secondsToMidnightUtc() + 3600);
 
 /** Per-IP per-minute cap (D1, not KV). Throws 429. */

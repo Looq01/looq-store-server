@@ -1,4 +1,5 @@
 import { MemoryKv } from "../storage/kv.js";
+import { bumpCounter } from "../storage/counters.js";
 import type { ZodType } from "zod";
 import type { Services } from "../services.js";
 import type { Tenant } from "../tenancy/tenants.js";
@@ -162,10 +163,15 @@ const localCounts = new MemoryKv();
 
 /** Fixed-window per-key counter. Not atomic, which is fine for abuse protection. */
 export async function rateLimit(svc: Services, name: string, key: string, limit: number, windowSec: number): Promise<void> {
-  const store = limit <= STRICT_MAX ? svc.kv : localCounts;
   const bucket = Math.floor(Date.now() / 1000 / windowSec);
   const k = `rl:${name}:${key}:${bucket}`;
-  const n = Number((await store.get(k)) ?? 0) + 1;
-  if (n > limit) throw tooMany(windowSec - (Math.floor(Date.now() / 1000) % windowSec));
-  await store.put(k, String(n), windowSec * 2);
+  const retry = () => windowSec - (Math.floor(Date.now() / 1000) % windowSec);
+  if (limit <= STRICT_MAX) {
+    // strict limits hold across isolates: one atomic D1 upsert (KV's 1,000 free writes a day ran out)
+    if ((await bumpCounter(svc.db, k, windowSec * 2)) > limit) throw tooMany(retry());
+    return;
+  }
+  const n = Number((await localCounts.get(k)) ?? 0) + 1;
+  if (n > limit) throw tooMany(retry());
+  await localCounts.put(k, String(n), windowSec * 2);
 }
