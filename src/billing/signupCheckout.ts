@@ -159,7 +159,7 @@ export async function provisionSignup(svc: Services, row: SignupRow): Promise<{ 
     let owner = await findUserByEmail(svc, tenant.id, fresh.email);
     if (!owner) owner = await createUser(svc, tenant.id, fresh.google_sub
       ? { email: fresh.email, name: fresh.name, provider: "google", googleSub: fresh.google_sub, role: "admin", verified: true }
-      : { email: fresh.email, name: fresh.name, passwordHash: fresh.password_hash, role: "admin", verified: true });
+      : { email: fresh.email, name: fresh.name, passwordHash: fresh.password_hash || null, role: "admin", verified: true });
     if (!owner) throw new HttpError(500, "internal_error", "Could not create the owner");
     // the billing row, then Razorpay's real state (the only writer of subscription state)
     await svc.db.run("INSERT OR IGNORE INTO billing_subscriptions (tenant_id, rzp_subscription_id, plan_id, status, paid_count, synced_at, created_at, updated_at) VALUES (?, ?, ?, 'created', 0, 0, ?, ?)",

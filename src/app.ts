@@ -10,6 +10,7 @@ import { safeEqual, randomToken } from "./crypto/index.js";
 
 import { register as health } from "./routes/health.js";
 import { register as platform } from "./routes/platform.js";
+import { register as onboarding } from "./routes/onboarding.js";
 import { register as auth } from "./routes/auth.js";
 import { register as catalog } from "./routes/catalog.js";
 import { register as commerce } from "./routes/commerce.js";
@@ -24,7 +25,7 @@ import { register as system } from "./routes/system.js";
 
 export function buildRouter(): Router {
   const r = new Router();
-  for (const reg of [health, platform, auth, catalog, commerce, storefront, admin, mapping, assistant, telegram, misc, googleSheets, system]) reg(r);
+  for (const reg of [health, platform, onboarding, auth, catalog, commerce, storefront, admin, mapping, assistant, telegram, misc, googleSheets, system]) reg(r);
   return r;
 }
 const router = buildRouter();

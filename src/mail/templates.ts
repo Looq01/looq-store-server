@@ -183,3 +183,13 @@ export function contactAckMail(store: string, to: string, hours?: string): MailM
   // deliberately does NOT quote the sender's text: anyone could otherwise make us mail arbitrary content to any address
   return { to, subject: `We got your message · ${store}`, tag: "contact-ack", ...l };
 }
+
+/** One-time code for the looqstore.com onboarding chat (the shop is only created after payment). */
+export function otpMail(to: string, code: string): MailMessage {
+  const l = layout({
+    store: "looq store", preheader: `Your looq store code is ${code}. It expires in 10 minutes.`, heading: `Your looq store code: ${code}`,
+    lines: ["Enter this code in the chat to confirm your email address.", "The code expires in 10 minutes. Never share it with anyone: we will never ask you for it."],
+    foot: "You're receiving this because this address was used to start a shop at looqstore.com. If this wasn't you, ignore this email: nothing is created and nothing is charged.",
+  });
+  return { to, subject: `Your looq store code: ${code}`, tag: "onboard-otp", ...l };
+}

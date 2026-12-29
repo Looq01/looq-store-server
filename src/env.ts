@@ -70,6 +70,8 @@ export interface Env {
   AI_API_KEY?: string;
   AI_MODEL?: string;
   AI_BASE_URL?: string; // openai-compatible endpoints
+  /** Cloudflare Workers AI binding (wrangler.toml [ai]); answers the looqstore.com onboarding chat. Absent on Node: the chat falls back to keyword answers. */
+  AI?: { run(model: string, input: unknown): Promise<unknown> };
 
   // telegram
   TELEGRAM_BOT_TOKEN?: string;
