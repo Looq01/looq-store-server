@@ -28,12 +28,15 @@ const email = z.string().max(254).transform((s) => s.trim().toLowerCase()).refin
 const colour = z.string().trim().max(60).refine(isCssColour, "Use a hex, rgb(), hsl() or var(--token) colour");
 const FooterLink = z.object({ label: text(60), href: linkTarget });
 const SECTION_TYPES = ["hero", "banner", "categories", "products", "mosaic", "usp", "text", "ad"] as const;
-const MAX_PROPS_BYTES = 20_000;
+const MAX_PROPS_BYTES = 400_000; // room for a couple of owner-uploaded section images
+/** An owner-uploaded section image: a base64 PNG/JPEG/WebP up to ~150 KB. */
+const isSectionDataImage = (v: string) => v.length <= 205_000 && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(v);
 
 /** Walks section props: strips HTML from text, rejects script-ish URL schemes, caps depth/length. */
 function cleanProps(v: unknown, path: (string | number)[], ctx: z.RefinementCtx, depth = 0): unknown {
   if (depth > 6) { ctx.addIssue({ code: "custom", path, message: "Too deeply nested" }); return null; }
   if (typeof v === "string") {
+    if (v.startsWith("data:image/") && isSectionDataImage(v)) return v;
     if (isDangerousScheme(v)) { ctx.addIssue({ code: "custom", path, message: "This link/value type isn't allowed" }); return ""; }
     return plain(v).slice(0, 4000);
   }
