@@ -14,6 +14,7 @@ import { getDoc, putDoc } from "../storage/docs.js";
 import { sourceFor } from "../sources/index.js";
 import type { SourceWriteInfo } from "../sources/types.js";
 import { parseProducts } from "./parse.js";
+import { codFeeFor } from "../commerce/cart.js";
 import { CatalogIndex } from "./index.js";
 
 export interface CatalogSnapshot {
@@ -346,5 +347,7 @@ export async function sourceInfo(svc: Services, tenant: Tenant): Promise<SourceI
     currency: c.currency,
     freeShippingOver: c.freeShippingOver,
     shippingFlat: c.shippingFlat,
+    // what checkout adds, so the storefront's total matches the order total
+    fees: { expressExtra: Math.max(0, c.expressExtra), codFee: codFeeFor(tenant) },
   };
 }

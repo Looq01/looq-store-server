@@ -13,7 +13,7 @@ import { CheckoutSchema, placeOrder, requestFingerprint } from "../commerce/chec
 import { findByIdempotency, getOrderRow, listOrders, logOrderEvent, lookupOrder, markPaid, markPaymentFailed, orderToken, rowToOrder, toPublicOrder, verifyOrderToken } from "../commerce/orders.js";
 import { ChatOrderSchema, OwnPaymentOrderSchema, placeChatOrder, placeOwnPaymentOrder } from "../commerce/chatOrders.js";
 import { handleTenantPaymentWebhook, verifyOwnRazorpayPayment } from "../commerce/ownPayment.js";
-import { assertShopOpen, handleBillingWebhook, sampleCatalogue } from "../billing/index.js";
+import { assertShopOpen, billingEnabled, handleBillingWebhook, sampleCatalogue } from "../billing/index.js";
 import { isGateway } from "../commerce/ownPaymentStore.js";
 import { assertAiMayPay, isAiActor, razorpayWebhookSecret, razorpayConfigured, verifyRazorpayPayment, verifyRazorpayWebhook } from "../commerce/payments.js";
 import { clampInt } from "../commerce/util.js";
@@ -45,6 +45,9 @@ async function sessionUserId(c: Ctx): Promise<string | null> {
 /** Orders on a hosted shop's sample catalogue are refused (see sampleCatalogue). */
 const assertRealCatalogue = (c: Ctx) => {
   if (c.tenant && sampleCatalogue(c.svc, c.tenant)) throw new HttpError(409, "sample_products", "This shop is still being set up: its products are samples and can't be ordered yet.");
+  // the public demo on the hosted platform shows the whole flow but never stores a real order, moves stock or sends mail
+  if (c.tenant && billingEnabled(c.svc) && c.tenant.slug === (c.svc.env.DEFAULT_TENANT ?? "demo"))
+    throw new HttpError(409, "demo_shop", "This is a demo shop, so no real order was placed. Open your own shop at looqstore.com to start selling.");
 };
 
 export function register(r: Router): void {

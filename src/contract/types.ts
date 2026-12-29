@@ -188,6 +188,7 @@ export interface SourceInfo {
   currency: string;
   freeShippingOver: Money;
   shippingFlat: Money;
+  fees?: { expressExtra: number; codFee: number };
 }
 
 export interface ProductQuery {

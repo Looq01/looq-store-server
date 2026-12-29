@@ -303,11 +303,12 @@ const ORIGINS: Partial<Record<AttrKind, string[]>> = {
   skincare: ["India", "South Korea"], haircare: ["India"], makeup: ["India", "South Korea", "France"], toy: ["China", "India"],
 };
 const SELLER_DESC = [
-  "Authorised seller since 2019. Orders ship from our Bengaluru warehouse within 24 hours.",
-  "Family-run store trusted by 40,000+ customers. Easy 7-day returns on every order.",
-  "Brand-direct seller. All products are genuine with manufacturer warranty and GST invoice.",
-  "Curated by a small team that tests every product before listing. Fast dispatch, friendly support.",
-  "Official storefront. Free shipping on prepaid orders above the free-shipping threshold.",
+  // sample copy only: no made-up customer counts, awards or guarantees
+  "Sample seller profile. Orders usually ship within 2 business days.",
+  "Sample seller profile. Unused items can be returned within 7 days.",
+  "Sample seller profile. Each order comes with a GST invoice.",
+  "Sample seller profile. Questions? The shop owner answers on chat or email.",
+  "Sample seller profile. Free shipping above the shop's free-shipping amount.",
 ];
 const INTRO: Record<string, string[]> = {
   Electronics: ["Built for everyday performance without the premium price tag.", "Engineered with a focus on reliability, battery life and clean design.", "A thoughtfully tuned device that balances power, portability and value."],
