@@ -20,6 +20,9 @@ export async function createSession(svc: Services, tenantId: string, userId: str
   if (Math.random() < 0.02) await svc.db.run("DELETE FROM sessions WHERE expires_at < ?", now - 86400).catch(() => {}); // sessions are never purged otherwise
   await svc.db.run("INSERT INTO sessions (id_hash, tenant_id, user_id, csrf, created_at, expires_at) VALUES (?,?,?,?,?,?)", await sha256Hex(token), tenantId, userId, csrf, now, expiresAt);
   if (Math.random() < 0.02) await svc.db.run("DELETE FROM sessions WHERE expires_at < ?", now).catch(() => {}); // expired sessions were never purged
+  // one row per sign-in for the platform owner's dashboard; kept for a year
+  await svc.db.run("INSERT INTO login_events (tenant_id, user_id, at) VALUES (?, ?, ?)", tenantId, userId, now).catch(() => {});
+  if (Math.random() < 0.01) await svc.db.run("DELETE FROM login_events WHERE at < ?", now - 365 * 86400).catch(() => {});
   return { token, csrf, expiresAt };
 }
 
