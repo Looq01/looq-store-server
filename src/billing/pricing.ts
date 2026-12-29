@@ -34,15 +34,18 @@ const SYMBOL: Record<string, string> = { USD: "$", EUR: "€", GBP: "£", AED: "
 const FALLBACK_RATES: Record<string, number> = { USD: 1, EUR: 0.92, GBP: 0.79, AED: 3.67, SGD: 1.35, AUD: 1.52, CAD: 1.37, NZD: 1.66, SAR: 3.75, MYR: 4.5, NPR: 134, BDT: 120, LKR: 300 };
 
 /** Daily US-dollar rates from a free, keyless source; one KV write a day at most. */
+let memo: { at: number; r: Record<string, number> } | null = null; // per isolate: most requests never touch storage
 async function rates(svc: Services): Promise<Record<string, number>> {
+  if (memo && Date.now() - memo.at < 3_600_000) return memo.r;
   const cached = await svc.kv.get("fx:usd").catch(() => null);
-  if (cached) { try { return JSON.parse(cached); } catch { /* refetch */ } }
+  if (cached) { try { const r = JSON.parse(cached); memo = { at: Date.now(), r }; return r; } catch { /* refetch */ } }
   try {
     const r = await fetch("https://open.er-api.com/v6/latest/USD", { signal: AbortSignal.timeout(4000) });
     const j = await r.json() as { result?: string; rates?: Record<string, number> };
     if (j.result === "success" && j.rates) {
       const pick = Object.fromEntries(Object.keys(FALLBACK_RATES).map((c) => [c, Number(j.rates![c]) || FALLBACK_RATES[c]]));
       await svc.kv.put("fx:usd", JSON.stringify(pick), 86400).catch(() => {});
+      memo = { at: Date.now(), r: pick };
       return pick;
     }
   } catch { /* fall back */ }
