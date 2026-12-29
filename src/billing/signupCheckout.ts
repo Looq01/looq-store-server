@@ -29,14 +29,16 @@ export interface SignupRow {
  * Sign-up rows that may be deleted: expired and never given a subscription, or already turned into a shop.
  * A row holding a subscription but no shop yet is kept (that customer may have paid); after 60 days it goes.
  */
-export const PURGE_SIGNUPS_SQL = `DELETE FROM platform_signups WHERE expires_at < ?1 AND (
+export const PURGE_SIGNUPS_SQL = `DELETE FROM platform_signups WHERE expires_at < ? AND (
   (rzp_subscription_id IS NULL AND (tenant_id IS NULL OR tenant_id NOT LIKE 'creating:%'))
   OR (tenant_id IS NOT NULL AND tenant_id NOT LIKE 'creating:%')
-  OR (rzp_subscription_id IS NOT NULL AND tenant_id IS NULL AND expires_at < ?1 - 5184000))`;
+  OR (rzp_subscription_id IS NOT NULL AND tenant_id IS NULL AND expires_at < ? - 5184000))`;
+/** Arguments for PURGE_SIGNUPS_SQL (plain "?" placeholders work on D1 and on SQLite alike). */
+export const purgeArgs = (nowSec: number) => [nowSec, nowSec];
 /** A sign-up holds its address while it is live, has a subscription, or is being / was turned into a shop. */
-export const HOLDS_SLUG_SQL = "SELECT 1 AS x FROM platform_signups WHERE slug = ?1 AND (expires_at >= ?2 OR rzp_subscription_id IS NOT NULL OR tenant_id IS NOT NULL)";
+export const HOLDS_SLUG_SQL = "SELECT 1 AS x FROM platform_signups WHERE slug = ? AND (expires_at >= ? OR rzp_subscription_id IS NOT NULL OR tenant_id IS NOT NULL)";
 /** Same e-mail signing up again replaces its old unpaid attempt, but never one whose payment is being set up. */
-export const REPLACE_SIGNUP_SQL = "DELETE FROM platform_signups WHERE email = ?1 AND rzp_subscription_id IS NULL AND tenant_id IS NULL AND claim_at < ?2";
+export const REPLACE_SIGNUP_SQL = "DELETE FROM platform_signups WHERE email = ? AND rzp_subscription_id IS NULL AND tenant_id IS NULL AND claim_at < ?";
 const PROVISION_HANDOFF_SEC = 15 * 60;
 interface RzpSub { id: string; status: string; notes?: Record<string, string> }
 

@@ -23,7 +23,7 @@ import { BIND_COOKIE, PLATFORM_STATE_PREFIX, exchangeGoogleCode, googleRedirectU
 import { audit } from "../integrations/store.js";
 import { clearTenantCache, createTenant, normalizeSlug, slugAvailable } from "../tenancy/tenants.js";
 import { billingEnabled } from "../billing/index.js";
-import { CHECKOUT_TTL, HOLDS_SLUG_SQL, PURGE_SIGNUPS_SQL, REPLACE_SIGNUP_SQL, openCheckout } from "../billing/signupCheckout.js";
+import { CHECKOUT_TTL, HOLDS_SLUG_SQL, PURGE_SIGNUPS_SQL, REPLACE_SIGNUP_SQL, purgeArgs, openCheckout } from "../billing/signupCheckout.js";
 
 const AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
 const FLOW_TTL = 600;
@@ -87,7 +87,7 @@ export async function platformGoogleCallback(c: Ctx): Promise<Response> {
   if (billingEnabled(c.svc)) {
     if (!(await slugAvailable(c.svc, st.slug))) return backToSite(c, "address_taken", clear);
     const hash = await sha256Hex(randomToken(32));
-    await c.svc.db.run(PURGE_SIGNUPS_SQL, Math.floor(Date.now() / 1000));
+    await c.svc.db.run(PURGE_SIGNUPS_SQL, ...purgeArgs(Math.floor(Date.now() / 1000)));
     await c.svc.db.run(REPLACE_SIGNUP_SQL, claims.email, Math.floor(Date.now() / 1000) - 90);
     try {
       await c.svc.db.run("INSERT INTO platform_signups (token_hash, slug, store_name, name, email, password_hash, created_at, expires_at) VALUES (?,?,?,?,?,'',?,?)",

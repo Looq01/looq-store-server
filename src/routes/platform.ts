@@ -16,7 +16,8 @@ import { sendMail } from "../mail/index.js";
 import { clearTenantCache, createTenant, normalizeSlug, slugAvailable, suggestSlug, updateTenant, type Tenant } from "../tenancy/tenants.js";
 import { getStorefront } from "../commerce/storefrontConfig.js";
 import { billingEnabled, sampleCatalogue } from "../billing/index.js";
-import { HOLDS_SLUG_SQL, PURGE_SIGNUPS_SQL, REPLACE_SIGNUP_SQL, checkoutInfo, checkoutStart, checkoutVerify, openCheckout } from "../billing/signupCheckout.js";
+import { publicPricing } from "../billing/pricing.js";
+import { HOLDS_SLUG_SQL, PURGE_SIGNUPS_SQL, REPLACE_SIGNUP_SQL, purgeArgs, checkoutInfo, checkoutStart, checkoutVerify, openCheckout } from "../billing/signupCheckout.js";
 
 const NO_STORE = { "cache-control": "no-store" };
 const ok = (data: unknown, status = 200) => json(data, status, NO_STORE);
@@ -149,7 +150,7 @@ export function register(r: Router): void {
   const mailerReady = (c: Ctx) => (c.svc.env.MAILER ?? "console").toLowerCase() !== "console" || c.svc.env.NODE_ENV === "development";
   const SIGNUP_TTL = 24 * 3600;
   const nowSec = () => Math.floor(Date.now() / 1000);
-  const purgeExpired = (c: Ctx) => c.svc.db.run(PURGE_SIGNUPS_SQL, nowSec());
+  const purgeExpired = (c: Ctx) => c.svc.db.run(PURGE_SIGNUPS_SQL, ...purgeArgs(nowSec()));
   const pendingHolds = async (c: Ctx, slug: string) => !!(await c.svc.db.first(HOLDS_SLUG_SQL, slug, nowSec()));
   const slugFree = async (c: Ctx, slug: string) => (await slugAvailable(c.svc, slug)) && !(await pendingHolds(c, slug));
   const suggestFree = async (c: Ctx, wanted: string) => {
@@ -160,6 +161,13 @@ export function register(r: Router): void {
     const storefrontUrl = tpl(c.svc.env.STOREFRONT_URL, slug) || (c.svc.env.BASE_DOMAIN ? `https://${slug}.${c.svc.env.BASE_DOMAIN}` : linkOrigin(c.svc, slug, c.url.origin));
     return { storefrontUrl, adminUrl: tpl(c.svc.env.ADMIN_URL, slug) || `${storefrontUrl}/admin` };
   };
+
+  // the price looqstore.com shows, in the visitor's currency (country from Cloudflare's edge, never stored)
+  r.get("/api/platform/pricing", async (c) => {
+    const country = c.req.headers.get("cf-ipcountry") || (c.req as unknown as { cf?: { country?: string } }).cf?.country || "";
+    const p = await publicPricing(c.svc, /^[A-Z]{2}$/i.test(country) ? country : "XX");
+    return json(p, 200, { "cache-control": "private, max-age=300", vary: "CF-IPCountry" });
+  }, { noTenant: true, rate: { limit: 120, windowSec: 60, name: "platform-pricing" } });
 
   r.get("/api/platform/subdomain-check", async (c) => {
     signupOn(c);
