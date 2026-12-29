@@ -33,6 +33,10 @@ database_name = "looq-store"
 database_id = ""            # wrangler d1 create looq-store
 migrations_dir = "migrations"
 
+# Workers AI (free daily allowance): the onboarding chat. Optional: without it the chat uses keyword answers.
+[ai]
+binding = "AI"
+
 [[kv_namespaces]]
 binding = "KV"
 id = ""                     # wrangler kv namespace create KV
