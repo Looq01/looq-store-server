@@ -124,8 +124,12 @@ export function register(r: Router): void {
       if (n >= LOCK_AFTER) throw lockedError(LOCK_SECONDS);
       throw invalidCredentials();
     }
-    if (row.locked_until > now) throw lockedError(row.locked_until - now);
+    // the lock stops guessing, but must not let anyone lock the real owner out: a correct password from an address that
+    // didn't make the failed guesses still signs in
+    const ipFailKey = `lfip:${c.tenant.id}:${eh}:${c.ip}`;
+    if (row.locked_until > now && (!good || Number((await c.svc.kv.get(ipFailKey)) ?? 0) >= LOCK_AFTER)) throw lockedError(row.locked_until - now);
     if (!good) {
+      await c.svc.kv.put(ipFailKey, String(Number((await c.svc.kv.get(ipFailKey)) ?? 0) + 1), LOCK_SECONDS).catch(() => {});
       // one atomic statement: concurrent wrong guesses can't read the same count and slip under the lock threshold
       const f = await c.svc.db.first<{ failed_logins: number }>("UPDATE users SET failed_logins = failed_logins + 1 WHERE tenant_id = ? AND id = ? RETURNING failed_logins", c.tenant.id, row.id);
       if ((f?.failed_logins ?? 0) >= LOCK_AFTER) {
