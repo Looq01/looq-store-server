@@ -130,7 +130,7 @@ await t("checkout proof: a forged signature activates nothing; the real one star
   assert.equal((await call("POST", "/api/admin/billing/subscribe", { body: {} })).json.error.code, "already_subscribed");
 });
 
-await t("webhooks: bad signature refused, duplicates ignored, state comes from Razorpay not the payload", async () => {
+await t("webhooks: bad signature refused, replays harmless, state comes from Razorpay not the payload", async () => {
   const raw = JSON.stringify(subEvent(subId));
   const forged = await call("POST", "/webhooks/billing/razorpay", { admin: false, raw, headers: { "content-type": "application/json", "x-razorpay-signature": "0".repeat(64), "x-razorpay-event-id": "evt_x" } });
   assert.equal(forged.status, 401);
@@ -140,8 +140,9 @@ await t("webhooks: bad signature refused, duplicates ignored, state comes from R
   assert.equal(rz.gets, gets + 1);
   const s = await status();
   assert.equal(s.state, "active"); assert.equal(s.subscriptionStatus, "active");
+  // a replayed event just re-syncs from Razorpay (idempotent), so a retry after a half-finished sync still lands
   const dup = await hook(subEvent(subId), "evt_1");
-  assert.equal(dup.json.duplicate, true); assert.equal(rz.gets, gets + 1, "a duplicate does no work");
+  assert.equal(dup.status, 200); assert.equal((await status()).state, "active", "a replay changes nothing");
   assert.equal((await hook(subEvent("sub_UNKNOWN123"), "evt_2")).json.ignored, "unknown_subscription");
 });
 

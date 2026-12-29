@@ -188,7 +188,7 @@ try {
     assert.match(mails[0].subject, /already have an account/i);
   });
 
-  await t("lockout: 5 wrong passwords → 429 locked (also for the right one); unknown email mimics it", async () => {
+  await t("lockout: 5 wrong passwords → 429 locked (also for the right one from the guessing address, not from a clean one); unknown email mimics it", async () => {
     await makeUser("bob@example.com", "Bob");
     const ip = "203.0.113.7";
     for (let i = 0; i < 4; i++) assert.equal((await call("POST", "/api/auth/login", { ip, body: { email: "bob@example.com", password: `wrong-password-${i}` } })).status, 401);
@@ -196,8 +196,12 @@ try {
     assert.equal(fifth.status, 429); assert.equal(fifth.json.error.code, "locked");
     assert.ok(fifth.json.error.details.retryAfterSeconds > 800);
     assert.ok(Number(fifth.headers.get("retry-after")) > 800);
+    // the guessing address stays locked out even with the right password...
+    const fromAttacker = await call("POST", "/api/auth/login", { ip, body: { email: "bob@example.com", password: PW } });
+    assert.equal(fromAttacker.status, 429); assert.equal(fromAttacker.json.error.code, "locked");
+    // ...but the real owner on a clean address still gets in (a stranger can't lock them out)
     const withRight = await call("POST", "/api/auth/login", { ip: "203.0.113.8", body: { email: "bob@example.com", password: PW } });
-    assert.equal(withRight.status, 429); assert.equal(withRight.json.error.code, "locked");
+    assert.equal(withRight.status, 200);
     let last;
     for (let i = 0; i < 5; i++) last = await call("POST", "/api/auth/login", { ip: "203.0.113.9", body: { email: "nobody-here@example.com", password: "whatever-whatever" } });
     assert.equal(last.status, 429); assert.equal(last.json.error.code, "locked");
