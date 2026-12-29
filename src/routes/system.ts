@@ -12,6 +12,7 @@ import { serializeCookie } from "../http/cookies.js";
 import { hmacHex, safeEqual, signToken, verifyToken } from "../crypto/index.js";
 import { billingEnabled, priceMinor, rzp } from "../billing/index.js";
 import type { Services } from "../services.js";
+import { getPricingConfig, publicPricing, setPricingConfig } from "../billing/pricing.js";
 
 const USERNAME = "system_admin";
 const COOKIE = "ls_sys";
@@ -179,6 +180,32 @@ export function register(r: Router): void {
     await requireSystem(c);
     return json({ ok: true, username: USERNAME }, 200, NO_STORE);
   }, { noTenant: true, rate: { limit: 120, windowSec: 60, name: "system-me" } });
+
+  r.get("/api/system/pricing", async (c) => {
+    await requireSystem(c);
+    return json({ config: await getPricingConfig(c.svc), chargedInr: priceMinor(c.svc) / 100, preview: { IN: await publicPricing(c.svc, "IN"), US: await publicPricing(c.svc, "US"), GB: await publicPricing(c.svc, "GB") } }, 200, NO_STORE);
+  }, { noTenant: true, rate: { limit: 60, windowSec: 60, name: "system-pricing" } });
+
+  r.put("/api/system/pricing", async (c) => {
+    sameOrigin(c);
+    await requireSystem(c);
+    const money = (max: number) => z.number().finite().min(0.5).max(max);
+    const b = await c.body(z.object({
+      priceUsd: money(100),
+      compareAtUsd: money(500).nullable(),
+      compareAtInr: z.number().int().min(1).max(50_000).nullable(),
+      promo: z.object({
+        active: z.boolean(),
+        label: z.string().trim().max(60).transform((s) => s.replace(/[<>]/g, "")),
+        endsAt: z.string().datetime().nullable(),
+      }),
+    }));
+    if (b.compareAtUsd !== null && b.compareAtUsd <= b.priceUsd) throw new HttpError(422, "validation_failed", "The struck-through US price must be higher than the price");
+    if (b.compareAtInr !== null && b.compareAtInr <= priceMinor(c.svc) / 100) throw new HttpError(422, "validation_failed", "The struck-through rupee price must be higher than what is charged");
+    if (b.promo.active && !b.promo.label) throw new HttpError(422, "validation_failed", "Give the offer a label");
+    await setPricingConfig(c.svc, b);
+    return json({ ok: true, config: b }, 200, NO_STORE);
+  }, { noTenant: true, noCsrf: true, maxBody: 2048, rate: { limit: 30, windowSec: 600, name: "system-pricing-save" } });
 
   r.get("/api/system/stats", async (c) => {
     await requireSystem(c);
