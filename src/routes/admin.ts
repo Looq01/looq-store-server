@@ -176,5 +176,5 @@ export function register(r: Router): void {
       cancel() { cleanup(); },
     });
     return new Response(stream, { headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store, no-transform", connection: "keep-alive", "x-accel-buffering": "no" } });
-  }, { access: "admin", rate: { limit: 30, windowSec: 60, name: "sse" } });
+  }, { access: "admin", rate: { limit: 60, windowSec: 60, name: "sse" } });
 }

@@ -25,7 +25,7 @@ async function admin(c: Ctx): Promise<Response> {
 }
 
 export function register(r: Router): void {
-  const pub = { access: "public" as const, maxBody: 8 * 1024, rate: { limit: 30, windowSec: 60, name: "assistant" } };
+  const pub = { access: "public" as const, maxBody: 8 * 1024, rate: { limit: 40, windowSec: 60, name: "assistant" } };
   r.post("/api/assistant", shopper, pub);
   r.post("/store/assistant", shopper, pub);
   const adm = { access: "admin" as const, maxBody: 64 * 1024, rate: { limit: 30, windowSec: 60, name: "admin-assistant" } };

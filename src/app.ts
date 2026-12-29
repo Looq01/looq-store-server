@@ -94,7 +94,7 @@ export async function handle(req: Request, svc: Services): Promise<Response> {
       c.tenant = t;
       // shoppers see nothing until the owner has paid; the owner's admin host, sign-in and webhooks still work
       const host = (req.headers.get("host") ?? url.host).toLowerCase();
-      if ((opts.access ?? "public") === "public" && !/^\/(api\/(auth|admin|platform)|webhooks)(\/|$)/.test(url.pathname)) {
+      if ((opts.access ?? "public") === "public" && !/^\/(api\/(auth|admin|platform|payments\/razorpay\/verify)|webhooks)(\/|$)/.test(url.pathname)) {
         // on the admin host the owner (signed in) still sees their unpaid shop; anyone else gets the same gate as on the shop host
         const adminHost = host.split(".")[0].endsWith("-admin");
         // the admin's sign-in page needs the shop's name/branding before anyone is signed in
