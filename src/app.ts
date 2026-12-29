@@ -20,10 +20,11 @@ import { register as assistant } from "./routes/assistant.js";
 import { register as telegram } from "./routes/telegram.js";
 import { register as misc } from "./routes/misc.js";
 import { register as googleSheets } from "./routes/googleSheets.js";
+import { register as system } from "./routes/system.js";
 
 export function buildRouter(): Router {
   const r = new Router();
-  for (const reg of [health, platform, auth, catalog, commerce, storefront, admin, mapping, assistant, telegram, misc, googleSheets]) reg(r);
+  for (const reg of [health, platform, auth, catalog, commerce, storefront, admin, mapping, assistant, telegram, misc, googleSheets, system]) reg(r);
   return r;
 }
 const router = buildRouter();
