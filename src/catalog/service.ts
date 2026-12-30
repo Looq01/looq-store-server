@@ -12,7 +12,7 @@ import { emit } from "../services.js";
 import type { Tenant } from "../tenancy/tenants.js";
 import { getDoc, putDoc } from "../storage/docs.js";
 import { sourceFor } from "../sources/index.js";
-import type { SourceWriteInfo } from "../sources/types.js";
+import { gridLimitIssues, type SourceWriteInfo } from "../sources/types.js";
 import { parseProducts } from "./parse.js";
 import { codFeeFor } from "../commerce/cart.js";
 import { CatalogIndex } from "./index.js";
@@ -117,6 +117,8 @@ export async function evaluateGrid(
   let issues: MappingIssue[] = [];
   let state: Evaluation["state"] = "ok";
   const kind = tenant.config.source.kind as ValidationReport["source"];
+  // "your sheet is bigger than what we read": listed first so it is never buried under row problems
+  const limitIssues = gridLimitIssues(grid, sheet, kind === "gsheet" ? "sheet" : "file");
 
   if (!effective) {
     if (o.autoSave && suggestions.autoConfirmable) {
@@ -131,7 +133,8 @@ export async function evaluateGrid(
       issues = [{ code: "no_mapping_saved", severity: "error", message: "Confirm how your sheet columns map to store fields to take the catalogue live", fix: { action: "map_field" } }];
       for (const f of suggestions.missingRequired) issues.push({ code: "required_unmapped", severity: "error", message: `Required field '${SCHEMA_BY_KEY[f]?.label ?? f}' is not mapped to any column`, fix: { action: "map_field", field: f } });
       for (const s of suggestions.suggestions) if (SCHEMA_BY_KEY[s.field]?.required && s.header && s.confidence < 0.85) issues.push({ code: "low_confidence", severity: "warning", message: `'${s.header}' may not be the right column for ${SCHEMA_BY_KEY[s.field].label}`, fix: { action: "map_field", field: s.field, header: s.header } });
-      return { state: "needs_mapping", sheet, headers, sampleRows: sample, suggestions, saved: null, effective: preview, issues: [...issues, ...rowIssues(p.report)], products: p.products, report: { ...p.report, live: false }, live: false };
+      const previewReport: ValidationReport = { ...p.report, live: false, issues: [...limitIssues, ...p.report.issues] };
+      return { state: "needs_mapping", sheet, headers, sampleRows: sample, suggestions, saved: null, effective: preview, issues: [...issues, ...rowIssues(previewReport)], products: p.products, report: previewReport, live: false };
     }
   }
 
@@ -140,7 +143,7 @@ export async function evaluateGrid(
   if (issues.length) state = "needs_remap";
   const mapped = applyMapping(grid, effective);
   const parsed = parseProducts(mapped, { sheet, currency: tenant.config.currency });
-  const report: ValidationReport = { ...parsed.report, source: kind };
+  const report: ValidationReport = { ...parsed.report, source: kind, issues: [...limitIssues, ...parsed.report.issues] };
   const live = report.live && report.missingRequired.length === 0;
   if (!live && state === "ok") state = "needs_remap";
   return { state, sheet, headers, sampleRows: sample, suggestions, saved, effective, issues: [...issues, ...rowIssues(report)], products: parsed.products, report, live };
@@ -190,6 +193,22 @@ export function invalidateCatalog(tenantId: string): void {
 export function resetCatalog(tenantId: string): void { entries.delete(tenantId); }
 
 /* =========================== stock overlay =========================== */
+const MAX_OVERSOLD_LISTED = 20;
+/** Warnings for variants whose sales exceed the sheet's stock. The report is the owner's, so it carries the real (negative) figure. */
+function oversoldIssues(list: { title: string; label: string; short: number }[]): ValidationIssue[] {
+  const out: ValidationIssue[] = list.slice(0, MAX_OVERSOLD_LISTED).map((o) => {
+    const name = o.label && o.label.toLowerCase() !== "default" ? `${o.title} (${o.label})` : o.title;
+    return {
+      severity: "warning", code: "stock_oversold",
+      message: `${name}: stock is -${o.short} — you have sold ${o.short} more than you had. Shoppers see 0 left. Check these orders and update the stock in your sheet.`,
+    };
+  });
+  if (list.length > MAX_OVERSOLD_LISTED) {
+    out.push({ severity: "warning", code: "stock_oversold", message: `${list.length - MAX_OVERSOLD_LISTED} more products have sold more than their stock. Shoppers see 0 left for them.` });
+  }
+  return out;
+}
+
 /** variant_key = `${product.handle}:${variant.id}`; stock_adjustments.delta is the SIGNED change applied to stock (a sale is negative). */
 export async function applyStockOverlay(svc: Services, tenant: Tenant, snap: CatalogSnapshot): Promise<void> {
   // Record the source value first: the overlay below overwrites v.stock in place, and a checkout needs the base
@@ -202,17 +221,25 @@ export async function applyStockOverlay(svc: Services, tenant: Tenant, snap: Cat
     "SELECT variant_key, SUM(delta) AS s FROM stock_adjustments WHERE tenant_id = ? GROUP BY variant_key", tenant.id);
   if (!rows.length) { snap.index = new CatalogIndex(snap.products); return; }
   const changes = new Map(rows.map((r) => [r.variant_key, Number(r.s) || 0]));
+  const oversold: { title: string; label: string; short: number }[] = [];
   for (const p of snap.products) {
     let any = false;
     for (const v of p.variants) {
       const s = changes.get(`${p.handle}:${v.id}`);
-      if (s && v.stock != null) { v.stock = Math.max(0, v.stock + s); any = true; }
+      if (s && v.stock != null) {
+        const real = v.stock + s;
+        // Shoppers never see a negative number, but the owner must hear about it: it means more was sold than was in stock.
+        if (real < 0) oversold.push({ title: p.title, label: v.label, short: -real });
+        v.stock = Math.max(0, real);
+        any = true;
+      }
     }
     if (any) {
       const st = p.variants.map((v) => v.stock);
       p.stock = st.length && !st.includes(null) ? (st as number[]).reduce((a, b) => a + b, 0) : null;
     }
   }
+  if (oversold.length && snap.report) snap.report = { ...snap.report, issues: [...oversoldIssues(oversold), ...snap.report.issues] };
   snap.index = new CatalogIndex(snap.products);
 }
 

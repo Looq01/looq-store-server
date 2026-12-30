@@ -1,5 +1,5 @@
 /** Source connector contract. Web-standard APIs only (the single node:* escape hatch lives in localfile.ts). */
-import type { Order, OrderStatus, Product, SourceCapabilities, ValidationReport } from "../contract/index.js";
+import type { Order, OrderStatus, Product, SourceCapabilities, ValidationIssue, ValidationReport } from "../contract/index.js";
 import type { Services } from "../services.js";
 import type { Tenant, SourceKind } from "../tenancy/tenants.js";
 import { HttpError } from "../http/errors.js";
@@ -142,6 +142,43 @@ export function assertPublicHttpsUrl(raw: string, what = "URL"): URL {
 }
 
 export const MAX_GRID_ROWS = 50_000;
+/** Google Sheets are read as A:BZ = 78 columns. */
+export const MAX_GRID_COLS = 78;
+export const MAX_GRID_LAST_COL = "BZ";
+
+/* ---- "the source had more than we read": remembered per grid, reported as warnings on the validation report ---- */
+export interface GridLimits {
+  /** Data rows (header excluded) the source really has. `atLeast` = we stopped counting. */
+  rows?: { total: number; atLeast?: boolean };
+  /** Columns the sheet really has (only known for Google Sheets). */
+  cols?: { total: number };
+}
+/** Keyed by the grid array itself: the grid is cached and handed around as-is, and the entry dies with it. */
+const gridLimits = new WeakMap<string[][], GridLimits>();
+export function noteGridLimits(grid: string[][], l: GridLimits): string[][] {
+  if (l.rows || l.cols) gridLimits.set(grid, l);
+  return grid;
+}
+const fmtN = (n: number) => n.toLocaleString("en-IN");
+/** Plain-language warnings for a grid that was cut short. `noun` is what the owner calls it ("sheet" | "file"). */
+export function gridLimitIssues(grid: string[][], sheet: string, noun: "sheet" | "file" = "sheet"): ValidationIssue[] {
+  const l = gridLimits.get(grid);
+  if (!l) return [];
+  const out: ValidationIssue[] = [];
+  if (l.rows) {
+    out.push({
+      severity: "warning", code: "rows_truncated", sheet,
+      message: `Your ${noun} has ${l.rows.atLeast ? "more than " : ""}${fmtN(l.rows.total)} rows. Only the first ${fmtN(MAX_GRID_ROWS)} are used — the rest are not in your shop. Move old or unused products to another ${noun === "sheet" ? "tab" : "file"} to bring it under ${fmtN(MAX_GRID_ROWS)}.`,
+    });
+  }
+  if (l.cols) {
+    out.push({
+      severity: "warning", code: "columns_truncated", sheet,
+      message: `Your sheet has ${fmtN(l.cols.total)} columns. Only the first ${MAX_GRID_COLS} (up to column ${MAX_GRID_LAST_COL}) are used — anything to the right of column ${MAX_GRID_LAST_COL} is not in your shop. Move those columns to the left or delete the ones you do not need.`,
+    });
+  }
+  return out;
+}
 
 /* ---- zod helpers that keep input/output types apart (schemas with defaults/transforms) ---- */
 import type { z } from "zod";

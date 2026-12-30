@@ -7,7 +7,7 @@ import { patchXlsx, readXlsxSheets, type WriteSheet } from "../catalog/xlsx.js";
 import { orderRow, itemRows, ORDER_TABS } from "./gsheet.js";
 import { localFilesAvailable, localRevision, readLocalFile, writeLocalFileAtomic } from "./localfile.js";
 import {
-  MAX_GRID_ROWS, SourceError, assertPublicHttpsUrl, isPrivateHost, serialize,
+  MAX_GRID_ROWS, SourceError, assertPublicHttpsUrl, isPrivateHost, noteGridLimits, serialize,
   type CatalogSource, type LoadOpts, type LoadResult, type MirrorStockDelta, type SourceWriteInfo,
 } from "./types.js";
 
@@ -93,6 +93,12 @@ async function fetchFile(svc: Services, url: string, prevRevision?: string, forc
   return { bytes, revision: revision === "|" ? "" : revision };
 }
 
+/** Cut a parsed grid at the row cap. When rows are dropped the grid remembers how many there really were (see gridLimitIssues). */
+function capRows(rows: string[][]): string[][] {
+  if (rows.length <= MAX_GRID_ROWS + 1) return rows;
+  return noteGridLimits(rows.slice(0, MAX_GRID_ROWS + 1), { rows: { total: rows.length - 1 } });
+}
+
 export async function gridFromBytes(bytes: Uint8Array, excel: boolean, productsTab: string | undefined, name: string): Promise<{ grid: string[][]; sheet: string }> {
   if (excel) {
     let sheets;
@@ -101,11 +107,11 @@ export async function gridFromBytes(bytes: Uint8Array, excel: boolean, productsT
       ? sheets.find((s) => s.name === productsTab) ?? sheets.find((s) => s.name.toLowerCase() === productsTab.toLowerCase())
       : sheets.find((s) => !s.name.toLowerCase().startsWith("looq_"));
     if (!hit) throw new SourceError("tab_not_found", productsTab ? `The tab "${productsTab}" was not found in the workbook.` : "The workbook has no product sheet.", 422);
-    return { grid: hit.rows.slice(0, MAX_GRID_ROWS + 1), sheet: hit.name };
+    return { grid: capRows(hit.rows), sheet: hit.name };
   }
   let text = new TextDecoder("utf-8").decode(bytes);
   if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
-  return { grid: parseCsv(text).slice(0, MAX_GRID_ROWS + 1), sheet: name };
+  return { grid: capRows(parseCsv(text)), sheet: name };
 }
 
 async function load(svc: Services, tenant: Tenant, opts: LoadOpts): Promise<LoadResult> {

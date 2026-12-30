@@ -6,7 +6,7 @@ import { decryptString, signJwtRS256 } from "../crypto/index.js";
 import { _resetOauthState, dropCachedToken, getConnection, googleSheetsCreds, oauthAccessToken } from "./gsheetOauth.js";
 import { safeRow } from "../catalog/csv.js";
 import {
-  MAX_GRID_ROWS, SourceError, serialize,
+  MAX_GRID_COLS, MAX_GRID_LAST_COL, MAX_GRID_ROWS, SourceError, noteGridLimits, serialize,
   type CatalogSource, type LoadOpts, type LoadResult, type MirrorStockDelta, type SourceWriteInfo,
 } from "./types.js";
 
@@ -131,10 +131,10 @@ async function gfetch(svc: Services, tenant: Tenant, url: string, init: RequestI
   throw new SourceError("google_error", `Google Sheets error ${res.status}${detail ? `: ${detail.slice(0, 160)}` : ""}`, 502);
 }
 
-interface SheetMeta { sheetId: number; title: string; rows: number }
+interface SheetMeta { sheetId: number; title: string; rows: number; cols: number }
 async function listTabs(svc: Services, tenant: Tenant, spreadsheetId: string): Promise<SheetMeta[]> {
-  const j = await gfetch(svc, tenant, `${SHEETS}/${spreadsheetId}?fields=sheets.properties(sheetId,title,gridProperties.rowCount)`);
-  return ((j.sheets ?? []) as any[]).map((s) => ({ sheetId: s.properties.sheetId, title: s.properties.title, rows: s.properties.gridProperties?.rowCount ?? 0 }));
+  const j = await gfetch(svc, tenant, `${SHEETS}/${spreadsheetId}?fields=sheets.properties(sheetId,title,gridProperties(rowCount,columnCount))`);
+  return ((j.sheets ?? []) as any[]).map((s) => ({ sheetId: s.properties.sheetId, title: s.properties.title, rows: s.properties.gridProperties?.rowCount ?? 0, cols: s.properties.gridProperties?.columnCount ?? 0 }));
 }
 async function driveRevision(svc: Services, tenant: Tenant, spreadsheetId: string): Promise<string | undefined> {
   try {
@@ -182,10 +182,53 @@ async function loadSheet(svc: Services, tenant: Tenant, opts: LoadOpts): Promise
   else if (ref.gid != null) tab = tabs.find((t) => t.sheetId === ref.gid);
   tab ??= wanted ? undefined : tabs.find((t) => !t.title.toLowerCase().startsWith("looq_"));
   if (!tab) throw new SourceError("tab_not_found", wanted ? `The tab "${wanted}" was not found in the sheet.` : "The sheet has no product tab.", 422);
-  const range = `${q(tab.title)}!A1:BZ${MAX_GRID_ROWS + 1}`; // 78 columns: a sheet of millions of cells must not blow the memory
+  const range = `${q(tab.title)}!A1:${MAX_GRID_LAST_COL}${MAX_GRID_ROWS + 1}`; // 78 columns: a sheet of millions of cells must not blow the memory
   const j = await gfetch(svc, tenant, `${SHEETS}/${ref.spreadsheetId}/values/${encodeURIComponent(range)}?majorDimension=ROWS&valueRenderOption=FORMATTED_VALUE`);
   const grid = ((j.values ?? []) as unknown[][]).map((r) => r.map((c) => (c == null ? "" : String(c))));
+  noteGridLimits(grid, {
+    rows: await rowsBeyondCap(svc, tenant, ref.spreadsheetId, tab, grid.length),
+    cols: await columnsBeyondCap(svc, tenant, ref.spreadsheetId, tab),
+  });
   return { kind: "tabular", grid, sheet: tab.title, revision };
+}
+
+/** 1 -> A, 26 -> Z, 27 -> AA */
+function colLetters(n: number): string {
+  let s = "";
+  for (; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s;
+  return s;
+}
+const EXTRA_COUNT_ROWS = 500_000;
+
+/**
+ * Did the sheet have data below the last row we read? The tab's rowCount includes blank rows (often thousands), so it is
+ * only a hint: a second, one-column read counts the rows that really hold something. Never fails the load.
+ */
+async function rowsBeyondCap(svc: Services, tenant: Tenant, spreadsheetId: string, tab: SheetMeta, gridRows: number): Promise<{ total: number; atLeast?: boolean } | undefined> {
+  if (gridRows < MAX_GRID_ROWS + 1 || tab.rows <= MAX_GRID_ROWS + 1) return undefined;
+  const last = Math.min(tab.rows, MAX_GRID_ROWS + 1 + EXTRA_COUNT_ROWS);
+  try {
+    const j = await gfetch(svc, tenant, `${SHEETS}/${spreadsheetId}/values/${encodeURIComponent(`${q(tab.title)}!A${MAX_GRID_ROWS + 2}:A${last}`)}?majorDimension=COLUMNS`, {}, false);
+    const extra = ((j.values?.[0] ?? []) as unknown[]).length; // the API drops trailing blank rows
+    if (!extra) return undefined;
+    return { total: MAX_GRID_ROWS + extra, atLeast: extra >= last - (MAX_GRID_ROWS + 1) && tab.rows > last ? true : undefined }; // window full and the tab goes on: we stopped counting
+  } catch {
+    return { total: tab.rows - 1, atLeast: true }; // could not count: Google says the tab is taller than we read
+  }
+}
+
+/** Is there anything in the header row to the right of column BZ? (Only then do we know columns were lost.) */
+async function columnsBeyondCap(svc: Services, tenant: Tenant, spreadsheetId: string, tab: SheetMeta): Promise<{ total: number } | undefined> {
+  if (tab.cols <= MAX_GRID_COLS) return undefined;
+  try {
+    const j = await gfetch(svc, tenant, `${SHEETS}/${spreadsheetId}/values/${encodeURIComponent(`${q(tab.title)}!${colLetters(MAX_GRID_COLS + 1)}1:${colLetters(tab.cols)}1`)}?majorDimension=ROWS`, {}, false);
+    const header = ((j.values?.[0] ?? []) as unknown[]).map((x) => String(x ?? "").trim());
+    let last = header.length;
+    while (last > 0 && !header[last - 1]) last--;
+    return last ? { total: MAX_GRID_COLS + last } : undefined;
+  } catch {
+    return undefined; // not knowing is not a reason to warn
+  }
 }
 
 /* ---------------- write: order tabs ---------------- */
