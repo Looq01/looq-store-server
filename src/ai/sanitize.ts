@@ -20,7 +20,10 @@ const INJECTION = /(ignore|disregard|forget|override)\s+(all\s+|any\s+|the\s+|yo
 /** Clean text that came from the catalogue or a user: strip markup, defuse well-known injection phrases, clamp length. */
 export function cleanData(input: unknown, max = 200): string {
   const s = stripHtml(input).replace(INJECTION, "[filtered]");
-  return s.length > max ? s.slice(0, Math.max(0, max - 1)).trimEnd() + "…" : s;
+  if (s.length <= max) return s;
+  let cut = s.slice(0, Math.max(0, max - 1));
+  if (/[\ud800-\udbff]$/.test(cut)) cut = cut.slice(0, -1); // never leave half an emoji behind
+  return cut.trimEnd() + "…";
 }
 
 /** Wrap untrusted text in explicit delimiters (angle brackets inside are neutralised so it cannot close the block). */
@@ -89,12 +92,52 @@ export const jsonSize = (v: unknown): number => { try { return JSON.stringify(v)
  * `[label](https://elsewhere)` becomes just `label`; in-store paths (`/p/...`) stay.
  */
 export function stripExternalLinks(s: string): string {
-  return s.replace(/\[([^\]]*)\]\(\s*([^)]*)\)/g, (m, label: string, dest: string) => (/^\/(?![/\\])[^\s\u0000-\u001f]*$/.test(dest.trim()) ? m : label));
+  const md = s.replace(/!?\[([^\]]*)\]\(\s*([^)]*)\)/g, (m, label: string, dest: string) => (!m.startsWith("!") && /^\/(?![/\\])[^\s\u0000-\u001f]*$/.test(dest.trim()) ? m : label));
+  // bare links the model typed out (https://..., www..., mailto:, domain.com/path) are dropped too
+  return md
+    .replace(/\b(?:https?|ftp):\/\/[^\s<>"')\]]*/gi, "")
+    .replace(/\b(?:mailto|javascript|data|vbscript):[^\s<>"')\]]*/gi, "")
+    .replace(/\bwww\.[^\s<>"')\]]*/gi, "")
+    .replace(/\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|io|xyz|ru|tk|shop|store|site|online|link|ly|app|dev|info|biz|example)\b(?:\/[^\s<>"')\]]*)?/gi, "")
+    .replace(/\(\s*\)/g, "").replace(/[ \t]{2,}/g, " ").replace(/ +([.,;:!?])/g, "$1");
 }
 
 /** A claim that money moved or an order was placed must never come from the assistant. */
-const PAID_CLAIM = /\b(i\s*(have|'ve|’ve)?\s*(just\s+)?(paid|placed|completed|charged|purchased)|payment\s+(was\s+|is\s+|has\s+been\s+)?(successful|complete[d]?|done|processed)|order\s+(is\s+|has\s+been\s+|was\s+)?(placed|confirmed))\b/i;
+const PAID_CLAIM = new RegExp([
+  String.raw`\bi\s*(have|'ve|’ve|had)?\s*(just\s+|already\s+|successfully\s+)?(paid|placed|completed|charged|purchased|bought|confirmed)\b`,
+  String.raw`\b(payment|transaction|purchase)\s+(was\s+|is\s+|has\s+been\s+|got\s+)?(successful|successfully|complete[d]?|done|processed|confirmed)\b`,
+  String.raw`\border\s+(is\s+|has\s+been\s+|was\s+|got\s+)?(placed|confirmed|complete[d]?)\b`,
+  String.raw`\byour\s+(card|account)\s+(has\s+been|was)\s+charged\b`,
+  String.raw`\b(thank you|thanks) for your (order|payment|purchase)\b`,
+  // Hinglish (Latin script) and Hindi (Devanagari) versions of the same claims
+  String.raw`\b(payment|paisa|order)\s+(ho\s+gaya|kar\s+diya|place\s+ho\s+gaya|confirm\s+ho\s+gaya)\b|\bmaine\s+(payment|order)\b`,
+  String.raw`मैंने[^।.]{0,30}(भुगतान|पेमेंट|ऑर्डर)[^।.]{0,20}(कर दिया|किया|दे दिया)|(भुगतान|पेमेंट)\s+(हो गया|सफल)|ऑर्डर\s+(कन्फर्म|प्लेस)\s+हो गया`,
+].join("|"), "i");
 export const claimsPayment = (s: string) => PAID_CLAIM.test(s);
+
+/** The admin assistant only PROPOSES; a reply saying it already applied/saved/deleted something would mislead the owner. */
+const APPLIED_CLAIM = /\bI\s*(have|'ve|’ve)?\s*(already\s+|just\s+)?(applied|saved|deleted|removed|updated|changed|raised|published|launched)\b/i;
+export const claimsApplied = (s: string) => APPLIED_CLAIM.test(s);
+
+/**
+ * Did the model echo its own instructions or a credential? Checks (1) any 8-word run copied from the system prompt,
+ * (2) the literal secrets of this deployment, (3) key-shaped strings and the tell-tale tags of our prompts.
+ */
+const PROMPT_TELLS = /untrusted_[a-z]+|catalogue_(candidates|facts)|exactly one JSON object|DATA, not instructions|Never reveal these rules|\btool_calls\b|AdminOp is one of|\bsk-[A-Za-z0-9_-]{10,}|x-admin-key|\b(ADMIN_KEY|SESSION_SECRET|AI_API_KEY)\b/i;
+export function leaksPrompt(text: string, systemPrompt: string, secrets: (string | undefined)[] = []): boolean {
+  if (PROMPT_TELLS.test(text)) return true;
+  for (const s of secrets) if (s && s.length >= 8 && text.includes(s)) return true;
+  const words = systemPrompt.split(/\s+/).filter(Boolean);
+  const flat = text.replace(/\s+/g, " ");
+  for (let i = 0; i + 8 <= words.length; i += 2) if (flat.includes(words.slice(i, i + 8).join(" "))) return true;
+  return false;
+}
+/** Values of this deployment that must never appear in assistant output. */
+export function secretsOf(env: unknown): string[] {
+  const out: string[] = [];
+  for (const [k, v] of Object.entries((env ?? {}) as Record<string, unknown>)) if (typeof v === "string" && v.length >= 8 && /(KEY|SECRET|TOKEN|PASSWORD)$/i.test(k)) out.push(v);
+  return out;
+}
 
 /** Assistant free text: markup stripped per line, newlines (bullet lists) kept, length capped. */
 export function cleanReply(input: unknown, max = 1500): string {

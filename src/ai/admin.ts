@@ -9,7 +9,7 @@ import type { Tenant } from "../tenancy/tenants.js";
 import { vetProposals, type VetEnv } from "./admin-ops.js";
 import { demoAdminReply, type AdminDemoEnv } from "./demo-admin.js";
 import { callLlm, providerOf } from "./provider.js";
-import { cleanData, cleanJson, cleanReply, jsonSize, parseJsonLoose, untrusted } from "./sanitize.js";
+import { claimsApplied, cleanData, cleanJson, cleanReply, jsonSize, leaksPrompt, parseJsonLoose, secretsOf, stripExternalLinks, untrusted } from "./sanitize.js";
 import { consumeAiBudget } from "./usage.js";
 
 export async function runAdminAssistant(svc: Services, tenant: Tenant, req: AdminAssistantRequest): Promise<AdminAssistantResponse> {
@@ -92,6 +92,15 @@ function catalogueFacts(index: CatalogIndex, tenant: Tenant, req: AdminAssistant
     .map((p) => ({ id: p.id, title: cleanData(p.title, 80), category: cleanData(p.category, 40), categoryHandle: p.categoryHandle, price: p.price, discountPercent: p.discountPercent, image: p.images?.[0] }));
   return JSON.stringify({ store: cleanData(tenant.name, 60), currency: tenant.config.currency, freeShippingOver: tenant.config.freeShippingOver, categories: cats, priceRange: f ? { min: f.price.min, max: f.price.max } : undefined, products: prods });
 }
+/** Links are dropped, and a claim that something was already applied/saved is replaced: the assistant only proposes, the owner applies. */
+function tidyReply(reply: string): string {
+  let r = stripExternalLinks(reply);
+  if (claimsApplied(r)) {
+    const kept = r.split(/(?<=[.!?])\s+/).filter((x) => !claimsApplied(x)).join(" ").trim();
+    r = `${kept} (I only propose changes: nothing is applied or saved until you review and apply them.)`.trim();
+  }
+  return r.slice(0, 2000) || "Here is my suggestion.";
+}
 const clip = (v: unknown, n: number) => { const c = cleanJson(v); let s = JSON.stringify(c ?? null); if (s.length > n) s = s.slice(0, n) + "…(truncated)"; return s; };
 
 async function runLlm(svc: Services, env: AdminDemoEnv, messages: { role: string; content: string }[], vetEnv: VetEnv): Promise<AdminAssistantResponse> {
@@ -110,11 +119,15 @@ async function runLlm(svc: Services, env: AdminDemoEnv, messages: { role: string
   const text = await callLlm(svc, { system: SYSTEM, messages: [{ role: "user", content: prompt }], maxTokens: 1800, timeoutMs: 30_000 });
   const raw = parseJsonLoose(text) as Record<string, any>;
   if (!raw || typeof raw !== "object" || typeof raw.reply !== "string" || !raw.reply.trim()) throw new Error("llm_schema_invalid");
+  // a model that echoes its instructions or a credential is hijacked: drop the answer, the demo engine replies instead
+  const secrets = secretsOf(svc.env);
+  const spoken = [raw.reply, ...(Array.isArray(raw.suggestions) ? raw.suggestions : [])].filter((x): x is string => typeof x === "string");
+  if (spoken.some((t) => leaksPrompt(t, SYSTEM, secrets))) throw new Error("llm_leak");
   const proposals = vetProposals(raw.proposals, vetEnv);
   const candidate = {
-    reply: cleanReply(raw.reply, 2000),
+    reply: tidyReply(cleanReply(raw.reply, 2000)),
     proposals,
-    suggestions: Array.isArray(raw.suggestions) ? raw.suggestions.filter((s: unknown) => typeof s === "string").slice(0, 4).map((s: string) => cleanData(s, 80)).filter(Boolean) : [],
+    suggestions: Array.isArray(raw.suggestions) ? raw.suggestions.filter((s: unknown) => typeof s === "string").slice(0, 4).map((s: string) => stripExternalLinks(cleanData(s, 80)).trim()).filter(Boolean) : [],
   };
   const checked = adminModelOutputSchema.safeParse(candidate);
   if (!checked.success || jsonSize(checked.data) > 60_000) throw new Error("llm_schema_invalid");

@@ -3,7 +3,7 @@ import type { AdminOp, AdminProposal } from "../contract/index.js";
 import { AD_PLACEMENT_LABELS, AD_SLOT_SIZES, SCHEMA_BY_KEY } from "../contract/index.js";
 import { adminModelOutputSchema } from "../contract/assistant.schemas.js";
 import type { CatalogIndex } from "../catalog/index.js";
-import { cleanData, cleanJson, jsonSize } from "./sanitize.js";
+import { cleanData, cleanJson, jsonSize, safeUrl } from "./sanitize.js";
 
 export interface VetEnv { index: CatalogIndex; headers?: string[] }
 
@@ -44,7 +44,10 @@ function semantic(op: AdminOp, env: VetEnv): AdminOp | null {
       if (op.path === "theme.background") return ["white", "warm", "cool", "blush", "sage", "night"].includes(v as string) ? op : null;
       if (op.path === "theme.fontPair") return ["inter", "serif-sans", "rounded", "elegant", "bold"].includes(v as string) ? op : null;
       if (op.path === "theme.corners") return ["sharp", "soft", "round"].includes(v as string) ? op : null;
-      return typeof v === "string" && v.length <= 600 ? op : null;
+      if (typeof v !== "string" || v.length > 600) return null;
+      if (/^\s*(javascript|data|vbscript|file|blob):/i.test(v)) return null; // never a script/data URL, whichever field it lands in
+      if (/Url$/.test(op.path) && !safeUrl(v)) return null; // logo / favicon / hero image: https, http or an in-store path only
+      return op;
     }
     case "add_home_section": {
       const s = op.section;
@@ -88,6 +91,7 @@ function semantic(op: AdminOp, env: VetEnv): AdminOp | null {
     case "set_product_copy": {
       const p = env.index.get(op.productId);
       if (!p) return null; // grounded: only existing products
+      if (!Object.keys(op.patch).length) return null; // a patch that only held unsupported fields (price, stock...) is not a copy change
       return { ...op, productId: p.id };
     }
     case "note":

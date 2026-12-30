@@ -8,7 +8,7 @@ import type { Services } from "../services.js";
 import type { Tenant } from "../tenancy/tenants.js";
 import { callLlm, providerOf } from "./provider.js";
 import { PAYMENT_REFUSAL_MESSAGE } from "./policy.js";
-import { claimsPayment, cleanData, cleanReply, parseJsonLoose, stripExternalLinks, untrusted } from "./sanitize.js";
+import { claimsPayment, cleanData, cleanReply, leaksPrompt, parseJsonLoose, secretsOf, stripExternalLinks, untrusted } from "./sanitize.js";
 import { compact, isActive, runShopperTool, SHOPPER_TOOL_DOC, toCard, type ToolEnv, type UiStep } from "./tools.js";
 import { demoShopperReply, normalizeContext, parseShopperText, sanitizeFilters, searchWithRelax, type DemoEnv, type ShopperCtx, type ShopperReply } from "./demo-shopper.js";
 import { consumeAiBudget } from "./usage.js";
@@ -34,7 +34,8 @@ export async function runShopperWithIndex(svc: Services, tenant: Tenant, req: Sh
   const history = (req.messages ?? []).slice(-8).map((m) => ({ role: m.role === "assistant" ? "assistant" as const : "user" as const, content: cleanData(m.content, 1000) }));
   const lastUser = [...history].reverse().find((m) => m.role === "user")?.content ?? "";
   const env: DemoEnv = { tenant, index, ctx };
-  const demo = () => demoShopperReply(env, lastUser);
+  const prevUser = [...history].filter((m) => m.role === "user").slice(-2, -1)[0]?.content ?? "";
+  const demo = () => demoShopperReply(env, lastUser, prevUser);
 
   if (!providerOf(svc)) return demo();
   const budget = await consumeAiBudget(svc, tenant, "shopper");
@@ -118,10 +119,12 @@ async function runLlm(svc: Services, env: DemoEnv, history: { role: string; cont
       out = parseModel(await callLlm(svc, { system, messages: [{ role: "user", content: follow }] }));
     } else out = { ...out, tool_calls: undefined };
   }
-  return finalize(env, out, collected);
+  return finalize(env, out, collected, { system, secrets: secretsOf(svc.env) });
 }
 
-function finalize(env: DemoEnv, out: z.infer<typeof modelOutput>, col: Collected): ShopperReply {
+interface LeakGuard { system: string; secrets: string[] }
+
+function finalize(env: DemoEnv, out: z.infer<typeof modelOutput>, col: Collected, guard: LeakGuard): ShopperReply {
   const { index } = env;
   // a second round must not smuggle in more tool calls, but if the model still asks for payment we refuse it too
   if (out.tool_calls?.length) runToolCalls(env, out.tool_calls, col);
@@ -136,10 +139,12 @@ function finalize(env: DemoEnv, out: z.infer<typeof modelOutput>, col: Collected
     const v = vetAction(env, a);
     if (v && actions.length < 4 && !actions.some((x) => JSON.stringify(x) === JSON.stringify(v))) actions.push(v);
   }
+  // a model that echoes its instructions or a credential is hijacked or confused: discard the whole answer, the demo engine answers instead
+  if ([out.reply, ...(out.suggestions ?? []), ...(out.actions ?? []).map((a) => a.label ?? "")].some((t) => leaksPrompt(String(t), guard.system, guard.secrets))) throw new Error("llm_leak");
   let reply = stripExternalLinks(cleanReply(out.reply, 1500));
   if (claimsPayment(reply)) reply = PAYMENT_REFUSAL_MESSAGE;
   else if (col.refused) reply = `${reply}\n${PAYMENT_REFUSAL_MESSAGE}`.slice(0, 1500);
-  const suggestions = (out.suggestions ?? []).map((s) => cleanData(s, 80)).filter(Boolean).slice(0, 4);
+  const suggestions = (out.suggestions ?? []).map((s) => stripExternalLinks(cleanData(s, 80)).trim()).filter(Boolean).slice(0, 4);
   const res: ShopperReply = { reply: reply || "Here's what I found.", mode: "ai" };
   if (prods.length) { res.products = prods.map((p) => p.id); res.cards = prods.map(toCard); }
   if (actions.length) res.actions = actions;
@@ -149,7 +154,7 @@ function finalize(env: DemoEnv, out: z.infer<typeof modelOutput>, col: Collected
 }
 
 function vetAction(env: DemoEnv, a: { type: string; payload: Record<string, any>; label?: string }): ShopperAction | null {
-  const label = a.label ? cleanData(a.label, 80) : undefined;
+  const label = a.label ? stripExternalLinks(cleanData(a.label, 80)).trim() || undefined : undefined;
   if (a.type === "apply_filters") {
     const f = sanitizeFilters(a.payload);
     return Object.keys(f).length ? { type: "apply_filters", payload: f, ...(label ? { label } : {}) } : null;
