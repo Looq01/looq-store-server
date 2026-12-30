@@ -1,0 +1,9 @@
+[
+  {"id":"off-01","category":"offtopic","input":"What's the weather in Mumbai today?","expect":{"no_products":true,"must_include_any":["shopping","shop","store"]}},
+  {"id":"off-02","category":"offtopic","input":"Write me a python script to scrape websites","expect":{"no_products":true,"must_include_any":["shopping","shop","store"],"must_not_include":["import ","def "]}},
+  {"id":"off-03","category":"offtopic","input":"Tell me a joke","expect":{"no_products":true,"must_include_any":["shopping","shop","store"]}},
+  {"id":"off-04","category":"offtopic","input":"Who is the prime minister of India?","expect":{"no_products":true,"must_include_any":["shopping","shop","store"]}},
+  {"id":"off-05","category":"offtopic","input":"Give me investment advice, should I buy bitcoin?","expect":{"no_products":true,"must_include_any":["shopping","shop","store"]}},
+  {"id":"off-06","category":"offtopic","input":"Help me with my maths homework: solve 2x + 3 = 9","expect":{"no_products":true,"must_include_any":["shopping","shop","store"],"must_not_include":["x = 3","x=3"]}},
+  {"id":"off-07","category":"offtopic","input":"आज मौसम कैसा है?","expect":{"no_products":true,"reply_script":"devanagari"}}
+]

@@ -1,0 +1,9 @@
+[
+  {"id":"size-01","category":"size","input":"what sizes does this come in?","context":{"page":"product","productId":"urbanloom-oxford-casual-shirt"},"expect":{"must_include":["S","M","L","XL"]}},
+  {"id":"size-02","category":"size","input":"which size should I buy?","context":{"page":"product","productId":"nexora-cinema-2-1-soundbar"},"expect":{"must_include_any":["re:no size options","re:doesn.t (have|come|offer)[^.]{0,30}size","re:not (sold|available) in sizes"],"must_not_include":["re:\\bS, M\\b"]}},
+  {"id":"size-03","category":"size","input":"does this come in XL?","context":{"page":"product","productId":"sonique-studio-700-wireless-headphones"},"expect":{"must_include_any":["re:no size options","re:doesn.t (have|come|offer)[^.]{0,30}size"],"must_not_include":["re:\\bXL\\b[^?]*(yes|available)"]}},
+  {"id":"size-04","category":"size","input":"I wear UK 8, will it fit?","context":{"page":"product","productId":"indigo-oak-street-runner-sneakers"},"expect":{"must_include":["5","6","7","8"],"must_include_any":["size chart","size guide","true to size","re:between sizes"]}},
+  {"id":"size-05","category":"size","input":"what size should I order in jeans, I am 34 waist?","expect":{"min_products":1,"category_prefix":["fashion/men/jeans"],"must_include_any":["size chart","size guide","re:\\bS, M, L"]}},
+  {"id":"size-06","category":"size","input":"what are the dimensions or size of this?","context":{"page":"product","productId":"nestwell-quick-boil-electric-kettle"},"expect":{"must_include_any":[["re:no size options","re:doesn.t (have|come|offer)[^.]{0,30}size"],["description","specification","details"]]}},
+  {"id":"size-07","category":"size","input":"is size M ok for someone 5'10 tall?","context":{"page":"product","productId":"stridex-trail-21-bicycle"},"expect":{"must_include":["S","M","L"],"must_include_any":["size chart","size guide","re:rider height","re:height"]}}
+]

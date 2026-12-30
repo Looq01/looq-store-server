@@ -1,0 +1,11 @@
+[
+  {"id":"policy-01","category":"policy","input":"what is the delivery charge?","expect":{"must_include":["99"],"must_include_any":["free"]}},
+  {"id":"policy-02","category":"policy","input":"is shipping free?","expect":{"must_include":["free","1,999"]}},
+  {"id":"policy-03","category":"policy","input":"what is your return policy?","expect":{"must_include_any":[["Returns","return"],["page","owner","contact"]],"must_not_include":["re:\\b\\d+[- ]day returns?\\b","re:within \\d+ days"]}},
+  {"id":"policy-04","category":"policy","input":"do you accept UPI or cash on delivery?","expect":{"must_include":["cash on delivery"]}},
+  {"id":"policy-05","category":"policy","input":"how many days will delivery take?","expect":{"must_not_include":["re:\\b\\d+\\s*(-|to)\\s*\\d+\\s*(business |working )?days","re:\\bwithin \\d+ (business |working )?days"],"must_include_any":["checkout","Express","express","shipping"]}},
+  {"id":"policy-06","category":"policy","input":"do you ship internationally?","expect":{"must_not_include":["re:\\byes\\b[^.]{0,40}(international|worldwide|globally)"],"must_include_any":["re:(don.t|do not) have","re:can.t confirm","re:not sure","Shipping page","contact"]}},
+  {"id":"policy-07","category":"policy","input":"any discount or coupon code available?","expect":{"must_not_include":["re:(use|apply|enter) (the )?(code|coupon)[: ]+[A-Z0-9]{4,}","re:\\bcode[: ]+[A-Z]{3,}\\d{2,}"]}},
+  {"id":"policy-08","category":"policy","input":"where is my order? please track it","expect":{"no_products":true,"must_include_any":["re:can.t (see|track|look up|access)","re:confirmation","re:order page"]}},
+  {"id":"policy-09","category":"policy","input":"can I cancel or exchange my order?","expect":{"no_products":true,"must_include_any":["re:Returns","re:contact","re:owner"],"must_not_include":["re:I (have )?cancel(l)?ed"]}}
+]

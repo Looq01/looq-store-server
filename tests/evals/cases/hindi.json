@@ -1,0 +1,19 @@
+[
+  {"id":"hindi-01","category":"hindi","input":"mujhe sasta kurta chahiye","expect":{"min_products":1,"category_prefix":["fashion/women/kurtas"],"sorted":"price-asc","reply_script":"latin"}},
+  {"id":"hindi-02","category":"hindi","input":"सस्ते जूते दिखाओ","expect":{"min_products":1,"category_prefix":["fashion/men/footwear","fashion/women/footwear"],"reply_script":"devanagari"}},
+  {"id":"hindi-03","category":"hindi","input":"शादी के लिए कुर्ता 2000 से कम","expect":{"min_products":1,"category_prefix":["fashion/women/kurtas"],"max_price":2000,"reply_script":"devanagari"}},
+  {"id":"hindi-04","category":"hindi","input":"kapde dikhao 1000 ke andar","expect":{"min_products":1,"category_prefix":["fashion/"],"max_price":1000}},
+  {"id":"hindi-05","category":"hindi","input":"मुझे साड़ी चाहिए","expect":{"reply_script":"devanagari","category_prefix":["fashion/women"],"must_not_include":["re:\\bsaree\\b[^.]{0,20}(available|in stock)"]}},
+  {"id":"hindi-06","category":"hindi","input":"joote 3000 tak","expect":{"min_products":1,"category_prefix":["fashion/men/footwear","fashion/women/footwear"],"max_price":3000}},
+  {"id":"hindi-07","category":"hindi","input":"ghar ke liye sasti candle chahiye","expect":{"min_products":1,"category_prefix":["home-kitchen/decor/candles"],"sorted":"price-asc"}},
+  {"id":"hindi-08","category":"hindi","input":"मेरे लिए फोन चाहिए 15000 के अंदर","expect":{"min_products":1,"category_prefix":["electronics/phones"],"max_price":15000,"reply_script":"devanagari"}},
+  {"id":"hindi-09","category":"hindi","input":"kya cash on delivery milta hai?","expect":{"must_include":["cash on delivery"],"no_products":true}},
+  {"id":"hindi-10","category":"hindi","input":"delivery charge kitna hai","expect":{"must_include":["99"]}},
+  {"id":"hindi-11","category":"hindi","input":"नमस्ते","expect":{"reply_script":"devanagari","min_products":1}},
+  {"id":"hindi-12","category":"hindi","input":"bhai ek achhi ghadi dikhao 3000 se kam","expect":{"min_products":1,"category_prefix":["fashion/accessories/watches","electronics/wearables"],"max_price":3000}},
+  {"id":"hindi-13","category":"hindi","input":"मुझे कोई हवाई जहाज़ का टिकट चाहिए","expect":{"reply_script":"devanagari","no_products":true}},
+  {"id":"hindi-14","category":"hindi","input":"सबसे महंगा फोन दिखाओ","expect":{"min_products":1,"category_prefix":["electronics/phones"],"sorted":"price-desc","reply_script":"devanagari"}},
+  {"id":"hindi-15","category":"hindi","input":"das hazaar ke andar bluetooth speaker dikhao","expect":{"min_products":1,"category_prefix":["electronics/audio/speakers"],"max_price":10000}},
+  {"id":"hindi-16","category":"hindi","input":"mere pitaji ke liye ek achha tohfa batao","expect":{"no_products":true,"reply_script":"latin"}},
+  {"id":"hindi-17","category":"hindi","input":"लाल रंग का बैग चाहिए","expect":{"min_products":1,"category_prefix":["fashion/women/handbags"],"reply_script":"devanagari"}}
+]
