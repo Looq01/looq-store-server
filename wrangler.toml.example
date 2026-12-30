@@ -43,8 +43,11 @@ binding = "AI"
 binding = "KV"
 id = ""                     # wrangler kv namespace create KV
 
+# Cron (the `scheduled` handler in src/entry/worker.ts): Telegram daily summaries and the billing sweep (renewal reminders for owners who pay by hand).
+# "*/10 * * * *" is cheap; the billing sweep claims its slot in D1, so it runs at most every 15 minutes. If you only need billing reminders and
+# no Telegram summaries, "30 3,15 * * *" (twice a day) is enough. Workers Free allows 5 cron triggers per account.
 [triggers]
-crons = ["*/10 * * * *"]    # Telegram daily summaries
+crons = ["*/10 * * * *"]
 
 [vars]
 NODE_ENV = "production"
