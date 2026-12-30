@@ -1,17 +1,15 @@
 /**
- * The platform owner's private dashboard. Not a shop account. Two ways in, both giving the same short-lived, signed,
- * HttpOnly cookie scoped to /api/system on the host it was made on:
- *   1. email + password, or Google, for an account in platform_owners (created from the backend only: src/owner/accounts.ts).
- *   2. LEGACY: the single username "system_admin" + the SYSTEM_ADMIN_PASSWORD secret. Kept working on purpose.
- *      The owner can retire it (delete the secret and the /api/system/login route) once their own account works.
- * Read-only analytics across every shop, plus the public pricing/offer editor.
+ * The platform owner's private dashboard. Not a shop account. One way in: an account in platform_owners, created from
+ * the backend only (src/owner/accounts.ts), signing in with its own e-mail + password or with Google. There is no
+ * separate admin password. Either route gives the same short-lived, signed, HttpOnly cookie scoped to /api/system on
+ * the host it was made on. Read-only analytics across every shop, plus the public pricing/offer editor.
  */
 import { z } from "zod";
 import type { Router } from "../http/router.js";
 import { adminKeyUsable, rateLimit } from "../http/router.js";
-import { HttpError, forbidden, unavailable } from "../http/errors.js";
+import { HttpError, forbidden } from "../http/errors.js";
 import { json } from "../http/respond.js";
-import { hmacHex, safeEqual } from "../crypto/index.js";
+import { safeEqual } from "../crypto/index.js";
 import { priceMinor } from "../billing/index.js";
 import type { Services } from "../services.js";
 import { getPricingConfig, publicPricing, setPricingConfig } from "../billing/pricing.js";
@@ -19,30 +17,9 @@ import { emailSchema } from "../auth/validate.js";
 import { checkOwnerPassword, saveOwner } from "../owner/accounts.js";
 import { ownerGoogleCallback, ownerGoogleStart } from "../owner/google.js";
 import { stats } from "../owner/stats.js";
-import { LEGACY_USERNAME, NO_STORE, TTL, issueLegacySession, issueOwnerSession, requireSystem, sameOrigin, sessionCookie, signingKey } from "../owner/session.js";
-
-/** The legacy single-password sign-in needs its secret as well as the session key. */
-function legacySecrets(svc: Services): { password: string; signing: string } {
-  const password = svc.env.SYSTEM_ADMIN_PASSWORD ?? "";
-  if (password.length < 20) throw unavailable("system_admin_off", "The owner dashboard isn't set up on this server");
-  return { password, signing: signingKey(svc) };
-}
+import { NO_STORE, TTL, issueOwnerSession, requireSystem, sameOrigin, sessionCookie, signingKey } from "../owner/session.js";
 
 export function register(r: Router): void {
-  /* LEGACY sign-in (username + SYSTEM_ADMIN_PASSWORD). Still works; retire it once an owner account (below) is in use. */
-  r.post("/api/system/login", async (c) => {
-    sameOrigin(c);
-    const { password, signing } = legacySecrets(c.svc);
-    // strict, cross-isolate limits: 5 tries per address and 20 in total per 15 minutes
-    await rateLimit(c.svc, "system-login-ip", c.ip, 5, 900);
-    await rateLimit(c.svc, "system-login-all", "all", 20, 900);
-    const b = await c.body(z.object({ username: z.string().max(100), password: z.string().max(200) }));
-    const good = b.username.trim().toLowerCase() === LEGACY_USERNAME
-      && safeEqual(await hmacHex(signing, b.password), await hmacHex(signing, password));
-    if (!good) throw new HttpError(401, "invalid_credentials", "That username and password don't match");
-    return json({ ok: true }, 200, { ...NO_STORE, "set-cookie": sessionCookie(c, await issueLegacySession(c.svc), TTL) });
-  }, { noTenant: true, noCsrf: true, maxBody: 1024, rate: { limit: 10, windowSec: 900, name: "system-login" } });
-
   /* Owner account sign-in: email + password for a row in platform_owners. */
   r.post("/api/system/owner/login", async (c) => {
     sameOrigin(c);

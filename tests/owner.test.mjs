@@ -1,4 +1,4 @@
-// Owner dashboard: owner accounts (email + password, Google), the unchanged legacy sign-in, and the stats payload.
+// Owner dashboard: owner accounts (email + password, Google), the retired admin password, and the stats payload.
 // Run: npx tsc -p tsconfig.json && node tests/owner.test.mjs   (LOOQ_DIST=<dir> to test another build)
 import assert from "node:assert/strict";
 import { dirname, resolve } from "node:path";
@@ -15,10 +15,9 @@ const { clearStatsCache } = await dist("owner/stats.js");
 
 const db = new NodeSqlite(":memory:");
 db.migrate(resolve(root, "migrations"));
-const LEGACY_PW = "legacy-password-0123456789";
 const CLIENT = "client-123.apps.googleusercontent.com";
 const svc = {
-  env: { NODE_ENV: "development", TRUST_PROXY: "true", ADMIN_KEY: "test-admin-key-123", SESSION_SECRET: "s".repeat(48), SYSTEM_ADMIN_PASSWORD: LEGACY_PW,
+  env: { NODE_ENV: "development", TRUST_PROXY: "true", ADMIN_KEY: "test-admin-key-123", SESSION_SECRET: "s".repeat(48),
     GOOGLE_CLIENT_ID: CLIENT, GOOGLE_CLIENT_SECRET: "G-SECRET", PUBLIC_API_URL: "http://api.test", MAILER: "console", ALLOW_TENANT_HEADER: "true", BILLING_EXEMPT: "demo", DEFAULT_TENANT: "demo" },
   db, kv: new MemoryKv(), waitUntil: () => {},
 };
@@ -88,13 +87,11 @@ await t("unknown email, wrong password, Google-only owner and cross-origin all f
   assert.equal((await bad({ email: "not-an-email", password: "x" })).status, 422);
 });
 
-await t("legacy username + password sign-in still works", async () => {
-  const jar = {};
-  assert.equal((await call("POST", "/api/system/login", { body: { username: "system_admin", password: "nope" }, origin: ORIGIN })).status, 401);
-  const r = await call("POST", "/api/system/login", { body: { username: "system_admin", password: LEGACY_PW }, jar, origin: ORIGIN });
-  assert.equal(r.status, 200, r.text);
-  const me = await call("GET", "/api/system/me", { jar });
-  assert.equal(me.json.username, "system_admin"); assert.equal(me.json.kind, "legacy");
+// The owner dashboard has exactly one way in: an owner account. The old shared "system_admin" password is gone,
+// so there is no credential that opens it other than a row in platform_owners.
+await t("the retired system_admin password sign-in no longer exists", async () => {
+  const r = await call("POST", "/api/system/login", { body: { username: "system_admin", password: "legacy-password-0123456789" }, origin: ORIGIN });
+  assert.equal(r.status, 404, `expected the route to be gone, got ${r.status}: ${r.text}`);
 });
 
 await t("email sign-in is rate limited per address (5 tries / 15 min)", async () => {

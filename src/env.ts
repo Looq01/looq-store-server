@@ -21,8 +21,6 @@ export interface Env {
   SESSION_SECRET?: string;
   /** One-time bootstrap key for creating the first admin (POST /api/admin/bootstrap-admin) and platform signup. */
   ADMIN_KEY?: string;
-  /** Password of the platform owner's dashboard (username "system_admin"); at least 20 characters. Unset = dashboard off. */
-  SYSTEM_ADMIN_PASSWORD?: string;
   /** Comma separated allowed browser origins (CORS). "*" is never used with credentials. */
   CORS_ORIGINS?: string;
   /** "lax" (default) | "none" (cross-site static hosting; requires https) */

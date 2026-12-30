@@ -25,7 +25,7 @@ const FLOW_TTL = 600;
 
 const flowSecret = (c: Ctx) => {
   const s = c.svc.env.SESSION_SECRET ?? "";
-  if (s.length < 16) throw new HttpError(503, "system_admin_off", "The owner dashboard isn't set up on this server");
+  if (s.length < 16) throw new HttpError(503, "owner_dashboard_off", "The owner dashboard isn't set up on this server");
   return `${s}|owner-google`;
 };
 const redirectUri = (c: Ctx) => `${c.url.origin}/api/system/google/callback`;
