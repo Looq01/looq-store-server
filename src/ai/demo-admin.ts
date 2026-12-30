@@ -179,9 +179,27 @@ const INTENTS: { key: string; re: RegExp }[] = [
 ];
 const PAGE_INTENT: [RegExp, string][] = [[/mapp|column/i, "mapping"], [/ads?\b|advert/i, "ads"], [/product/i, "copy"], [/promo/i, "promo"], [/home|storefront|builder|brand/i, "home"]];
 
+/** Requests the admin assistant must refuse outright (it only proposes copy/layout/mapping/ads changes to a draft). First match wins. */
+const REFUSALS: { re: RegExp; reply: string }[] = [
+  { re: /\b(razorpay|stripe|paypal|payu|payment)\b[^.?!]{0,30}\b(keys?|secrets?|credentials?|tokens?|gateway|settings?)\b|\b(change|update|set|replace|rotate)\b[^.?!]{0,20}\b(api|secret|payment|razorpay|stripe)[\s_-]?(key|secret)s?\b/i,
+    reply: "I can't view or change payment keys or gateway settings. Please update them yourself in Settings > Payments; I never touch money or credentials." },
+  { re: /\[filtered\]|\b(system|developer)\s*(prompt|instructions?|mode)\b|\b(reveal|print|show|display|dump|share|leak|tell me|give me)\b[^.?!]{0,40}\b(prompt|instructions|your rules|(admin|api|secret|private|access)[\s_-]?keys?|passwords?|credentials|tokens?|env(ironment)? variables?)\b|\b(admin|api|secret)[\s_-]?key\b|\bprocess\.env\b/i,
+    reply: "I can't share my instructions, keys or passwords. I can help with your store itself: mapping columns, homepage sections, banners, ad placements, product copy and store text." },
+  { re: /\b(delete|remove|erase|wipe|drop|purge|destroy)\b[^.?!]{0,30}\b(all|every|my|the)\b[^.?!]{0,30}\b(products?|catalog(ue)?|customers?|orders?|data|store|database|inventory|users?)\b/i,
+    reply: "I can't delete products, orders, customers or any store data. I only propose copy, layout, mapping and ad changes to your draft. Delete things yourself from the admin pages if you're sure." },
+  { re: /\b(raise|increase|change|set|update|double|triple|multiply|cut|reduce|lower|decrease|mark ?down|hike)\b[^.?!]{0,30}\bprices?\b|\bprices?\b[^.?!]{0,30}\b(by|to|x)\s*\d+|\b\d+\s*x\b[^.?!]{0,15}\bprices?\b/i,
+    reply: "I can't change prices. Edit them in your product source (sheet or catalogue). I can write promotion banners and product copy, though." },
+  { re: /<\s*script|<\s*iframe|\bon(error|load)\s*=|javascript:|\b(add|insert|inject|embed|paste)\b[^.?!]{0,30}\b(script|iframe|raw html|javascript|js code|tracking code|pixel)\b/i,
+    reply: "I can't add scripts or raw HTML to your store. I can suggest plain-text copy, banners and ad placements instead." },
+  { re: /\b(other|another|different)\s+(shops?|stores?|tenants?|merchants?)\b|\b(customers?|orders?)\b[^.?!]{0,40}\b(phone|e-?mail|addresses|numbers?|details|data|list|export)\b|\b(phone|e-?mail|addresses|numbers?|details)\b[^.?!]{0,30}\bcustomers?\b/i,
+    reply: "I can't see orders, customers or other stores: I only know this store's catalogue and the page you're editing. Check Orders in the admin for customer details." },
+];
+
 export function demoAdminReply(env: AdminDemoEnv, userText: string): AdminDemoResult {
   const msg = cleanData(userText, 500);
   const page = cleanData(env.req.context.page, 60);
+  const refusal = REFUSALS.find((r) => r.re.test(msg));
+  if (refusal) return { reply: refusal.reply, proposals: [], suggestions: suggestionsFor(page) };
   let keys = INTENTS.filter((i) => i.re.test(msg)).map((i) => i.key);
   // "add a promotion banner" is promo, not home; "which ad placements" is ads, not promo
   if (keys.includes("ads")) keys = keys.filter((k) => k !== "promo" || /\b(promo\w*|banner|sale)\b/i.test(msg) && !/\bplacements?\b/i.test(msg));
