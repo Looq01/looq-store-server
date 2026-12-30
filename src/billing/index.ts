@@ -1,5 +1,7 @@
 /**
- * Hosted-plan billing: the shop owner pays looq store with a Razorpay Subscription (card or UPI AutoPay).
+ * Hosted-plan billing: the shop owner pays looq store. The FIRST payment (and every payment of a "manual" payer) is a one-time
+ * Razorpay Order, see ./orders.ts: card / UPI / QR succeed instantly. Automatic renewal is optional and uses a Razorpay
+ * Subscription (card mandate or UPI AutoPay), which is what the rest of this file manages.
  *
  *   start trial  -> POST /v1/subscriptions with start_at = now + trial: the owner authorizes the card once, nothing is charged
  *                   until the trial ends; then Razorpay charges the plan price every month.
@@ -28,8 +30,8 @@ import { sendMail } from "../mail/index.js";
 import { planPaidMail } from "../mail/templates.js";
 
 const API = "https://api.razorpay.com/v1";
-const DAY = 86400;
-const GRACE_DAYS = 3;          // access continues this long after a period ends while Razorpay retries the charge
+export const DAY = 86400;
+export const GRACE_DAYS = 3;          // access continues this long after a period ends while Razorpay retries the charge
 const CLAIM_STALE_SEC = 90;    // a "creating" claim older than this belongs to a request that died
 const RESYNC_AFTER_SEC = 600;  // the billing page re-checks Razorpay at most this often per shop
 const FINAL = new Set(["halted", "cancelled", "completed", "expired"]);
@@ -43,15 +45,18 @@ export interface BillingView {
   trialEndsAt: number | null; currentEnd: number | null; accessUntil: number | null;
   subscriptionStatus: string | null;
   trialAvailable: boolean;
+  /** auto = a mandate renews the shop each month; manual = the owner pays one month at a time. paidUntil: end of the one-time-paid period. */
+  renewalMode: "auto" | "manual"; paidUntil: number | null;
 }
-interface Row {
+export interface Row {
   tenant_id: string; rzp_subscription_id: string | null; plan_id: string | null; status: string;
   trial_ends_at: number | null; current_end: number | null; paid_count: number; synced_at: number; created_at: number; updated_at: number;
+  renewal_mode: string; paid_until: number | null; rzp_order_id: string | null;
 }
 
 const now = () => Math.floor(Date.now() / 1000);
 export const billingEnabled = (svc: Services) => isTrue(svc.env.BILLING_ENABLED) && !!(svc.env.BILLING_RAZORPAY_KEY_ID && svc.env.BILLING_RAZORPAY_KEY_SECRET);
-const exempt = (svc: Services, t: Tenant) => (svc.env.BILLING_EXEMPT ?? "demo").split(",").map((s) => s.trim()).filter(Boolean).includes(t.slug);
+export const exempt = (svc: Services, t: Tenant) => (svc.env.BILLING_EXEMPT ?? "demo").split(",").map((s) => s.trim()).filter(Boolean).includes(t.slug);
 export const priceMinor = (svc: Services) => { const n = Number(svc.env.BILLING_PRICE_PAISE ?? 19900); return Number.isInteger(n) && n >= 100 ? n : 19900; };
 /** Free-trial days before the first charge. Default 0: the hosted plan is paid upfront (try it on the demo shop first). */
 export const trialDays = (svc: Services) => { const n = Number(svc.env.BILLING_TRIAL_DAYS ?? 0); return Number.isInteger(n) && n >= 0 && n <= 60 ? n : 0; };
@@ -92,24 +97,38 @@ export async function ensurePlan(svc: Services): Promise<string> {
 }
 
 /* ------------------------------ state ------------------------------ */
-const getRow = (svc: Services, tenantId: string) => svc.db.first<Row>("SELECT * FROM billing_subscriptions WHERE tenant_id = ?", tenantId);
+export const getRow = (svc: Services, tenantId: string) => svc.db.first<Row>("SELECT * FROM billing_subscriptions WHERE tenant_id = ?", tenantId);
 
-function viewOf(svc: Services, t: Tenant, row: Row | null): BillingView {
+export function viewOf(svc: Services, t: Tenant, row: Row | null): BillingView {
   const base = { priceMinor: priceMinor(svc), currency: "INR", trialDays: trialDays(svc) };
   if (!billingEnabled(svc) || exempt(svc, t))
-    return { enabled: false, state: "free", canSell: true, ...base, trialEndsAt: null, currentEnd: null, accessUntil: null, subscriptionStatus: null, trialAvailable: false };
+    return { enabled: false, state: "free", canSell: true, ...base, trialEndsAt: null, currentEnd: null, accessUntil: null, subscriptionStatus: null, trialAvailable: false, renewalMode: "auto", paidUntil: null };
   const ts = now(), s = row?.status ?? null;
   const trialEnd = row?.trial_ends_at ?? null, curEnd = row?.current_end ?? null;
+  const paidUntilOneTime = row?.paid_until ?? 0;
+  const renewalMode: "auto" | "manual" = row?.renewal_mode === "manual" ? "manual" : "auto";
+  const out = (state: BillingState, accessUntil: number | null): BillingView =>
+    ({ enabled: true, state, canSell: accessUntil !== null && ts < accessUntil, ...base, trialEndsAt: trialEnd, currentEnd: curEnd, accessUntil, subscriptionStatus: s, trialAvailable: !trialEnd && trialDays(svc) > 0, renewalMode, paidUntil: paidUntilOneTime || null });
+  // a one-time payer (no mandate): open until the paid month ends, then the grace days, then paused
+  if (paidUntilOneTime && !row?.rzp_subscription_id) {
+    const until = paidUntilOneTime + GRACE_DAYS * DAY;
+    return out(ts < paidUntilOneTime ? "active" : ts < until ? "past_due" : "inactive", until);
+  }
   // a trial date only counts once a card was actually authorised; a never-paid subscription grants nothing
   const everAuthorised = (row?.paid_count ?? 0) > 0 || s === "authenticated" || s === "active" || s === "pending" || s === "halted";
-  const paidUntil = Math.max(everAuthorised ? trialEnd ?? 0 : 0, curEnd ?? 0) || null;
+  const paidUntil = Math.max(everAuthorised ? trialEnd ?? 0 : 0, curEnd ?? 0, paidUntilOneTime) || null;
   let state: BillingState = "needs_card", accessUntil: number | null = null;
   if (s === "authenticated") { state = trialEnd && ts < trialEnd ? "trial" : "past_due"; accessUntil = trialEnd ? trialEnd + GRACE_DAYS * DAY : (row?.created_at ?? ts) + DAY; }
   else if (s === "active") { state = "active"; accessUntil = (paidUntil ?? ts) + GRACE_DAYS * DAY; }
   else if (s === "pending" || s === "halted") { state = "past_due"; accessUntil = (paidUntil ?? ts) + GRACE_DAYS * DAY; }
   else if (s && FINAL.has(s)) { accessUntil = paidUntil; state = paidUntil && ts < paidUntil ? "ending" : "inactive"; }
-  const canSell = accessUntil !== null && ts < accessUntil;
-  return { enabled: true, state, canSell, ...base, trialEndsAt: trialEnd, currentEnd: curEnd, accessUntil, subscriptionStatus: s, trialAvailable: !trialEnd && trialDays(svc) > 0 };
+  // months paid with one-time Orders before a mandate was set up stay honoured while it starts
+  if (paidUntilOneTime) {
+    accessUntil = Math.max(accessUntil ?? 0, paidUntilOneTime + GRACE_DAYS * DAY);
+    if (ts < paidUntilOneTime && state !== "active" && state !== "trial") state = "active";
+    else if (state === "needs_card" || state === "inactive") state = ts < accessUntil ? "past_due" : "inactive";
+  }
+  return out(state, accessUntil);
 }
 
 /** Throws 402 when this shop has no paid/trial access. Used by every way of placing an order. */
@@ -141,6 +160,9 @@ export async function syncSubscription(svc: Services, tenantId: string, subId: s
     `UPDATE billing_subscriptions SET status = ?, current_end = COALESCE(?, current_end), paid_count = MAX(paid_count, ?), synced_at = ?, updated_at = ?
      WHERE tenant_id = ? AND rzp_subscription_id = ? AND synced_at <= ?`,
     sub.status, sub.current_end ?? null, sub.paid_count ?? 0, fetchedAt, now(), tenantId, subId, fetchedAt);
+  // a live mandate renews by itself; a stopped one (cancelled, halted, ...) leaves the owner paying month by month
+  if (["authenticated", "active", "pending"].includes(sub.status)) await svc.db.run("UPDATE billing_subscriptions SET renewal_mode = 'auto' WHERE tenant_id = ? AND rzp_subscription_id = ? AND renewal_mode <> 'auto'", tenantId, subId);
+  else if (FINAL.has(sub.status)) await svc.db.run("UPDATE billing_subscriptions SET renewal_mode = 'manual' WHERE tenant_id = ? AND rzp_subscription_id = ? AND renewal_mode <> 'manual'", tenantId, subId);
   if ((sub.status === "active" || sub.status === "authenticated") && (sub.paid_count ?? 0) >= 1) await sendPaidOnce(svc, tenantId, subId);
 }
 
@@ -271,9 +293,20 @@ export async function handleBillingWebhook(svc: Services, raw: string, signature
   let ev: any;
   try { ev = JSON.parse(raw); } catch { throw new HttpError(400, "invalid_json", "Body must be JSON"); }
   const subId = String(ev?.payload?.subscription?.entity?.id ?? ev?.payload?.payment?.entity?.subscription_id ?? "");
-  if (!subId) return { ok: true, ignored: "no_subscription" };
+  if (!subId) {
+    // a one-time Order (first payment, or a manual renewal): order.paid / payment.captured. The payload is only a pointer: Razorpay is asked again.
+    const orderId = String(ev?.payload?.order?.entity?.id ?? ev?.payload?.payment?.entity?.order_id ?? "");
+    if (!/^order_[A-Za-z0-9]{6,40}$/.test(orderId)) return { ok: true, ignored: "no_subscription" };
+    const { handleOrderEvent } = await import("./orders.js");
+    try { return await handleOrderEvent(svc, orderId); }
+    catch (e) { throw e instanceof HttpError ? e : new HttpError(502, "gateway_error", "Payment processing failed, retry later"); }
+  }
   const row = await svc.db.first<{ tenant_id: string }>("SELECT tenant_id FROM billing_subscriptions WHERE rzp_subscription_id = ?", subId);
   if (!row) {
+    // a mandate set up for auto-renew whose browser went away before we heard back: attach it to its shop now
+    const { handleAutoRenewSubscription } = await import("./orders.js");
+    const attached = await handleAutoRenewSubscription(svc, subId).catch(() => null);
+    if (attached) return { ok: true, autorenew: attached };
     // a pay-first sign-up whose browser went away after paying: create its shop now
     const { handleSignupSubscription } = await import("./signupCheckout.js");
     let r: string;

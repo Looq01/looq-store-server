@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { Ctx, Router } from "../http/router.js";
 import { HttpError, conflict, forbidden, notFound } from "../http/errors.js";
-import { cachedJson, json, redirect } from "../http/respond.js";
+import { cachedJson, json, redirect, text } from "../http/respond.js";
 import { background } from "../services.js";
 import { isTrue } from "../env.js";
 import { adminKeyUsable } from "../http/router.js";
@@ -16,6 +16,8 @@ import { sendMail } from "../mail/index.js";
 import { clearTenantCache, createTenant, normalizeSlug, slugAvailable, suggestSlug, updateTenant, type Tenant } from "../tenancy/tenants.js";
 import { getStorefront } from "../commerce/storefrontConfig.js";
 import { billingEnabled, sampleCatalogue } from "../billing/index.js";
+import { maybeSweep, renewInfo, startRenewal, verifyRenewal } from "../billing/orders.js";
+import { renewPageCsp, renewPageHtml } from "../billing/renewPage.js";
 import { publicPricing } from "../billing/pricing.js";
 import { HOLDS_SLUG_SQL, PURGE_SIGNUPS_SQL, REPLACE_SIGNUP_SQL, purgeArgs, checkoutInfo, checkoutStart, checkoutVerify, openCheckout } from "../billing/signupCheckout.js";
 
@@ -34,6 +36,7 @@ export function register(r: Router): void {
   /* ---------------- public tenant info ---------------- */
   r.get("/api/tenant/public", async (c) => {
     const t = c.tenant;
+    await maybeSweep(c.svc); // renewal reminders for manual payers; throttled to once per 30 min (no cron trigger needed)
     const cfg = await getAuthConfig(c.svc, t);
     const med = t.config.source.kind === "medusa" ? t.config.source.medusa : undefined;
     // The name the owner set in Branding wins over the name the store was created with.
@@ -164,6 +167,7 @@ export function register(r: Router): void {
 
   // the price looqstore.com shows, in the visitor's currency (country from Cloudflare's edge, never stored)
   r.get("/api/platform/pricing", async (c) => {
+    await maybeSweep(c.svc);
     const country = c.req.headers.get("cf-ipcountry") || (c.req as unknown as { cf?: { country?: string } }).cf?.country || "";
     const p = await publicPricing(c.svc, /^[A-Z]{2}$/i.test(country) ? country : "XX");
     return json(p, 200, { "cache-control": "private, max-age=300", vary: "CF-IPCountry" });
@@ -230,10 +234,10 @@ export function register(r: Router): void {
     signupOn(c);
     const site = (c.svc.env.SITE_URL || "https://looqstore.com").replace(/\/+$/, "");
     const raw = c.query("token") ?? "";
-    const row = raw ? await c.svc.db.first<{ token_hash: string; slug: string; store_name: string; name: string; email: string; password_hash: string; expires_at: number; tenant_id: string | null; rzp_subscription_id: string | null }>(
+    const row = raw ? await c.svc.db.first<{ token_hash: string; slug: string; store_name: string; name: string; email: string; password_hash: string; expires_at: number; tenant_id: string | null; rzp_subscription_id: string | null; paid_payment_id: string | null }>(
       "SELECT * FROM platform_signups WHERE token_hash = ?", await sha256Hex(raw)) : null;
-    if (!row || (row.expires_at < nowSec() && !row.rzp_subscription_id && !row.tenant_id)) {
-      if (row) await c.svc.db.run("DELETE FROM platform_signups WHERE token_hash = ? AND rzp_subscription_id IS NULL", row.token_hash);
+    if (!row || (row.expires_at < nowSec() && !row.rzp_subscription_id && !row.paid_payment_id && !row.tenant_id)) {
+      if (row) await c.svc.db.run("DELETE FROM platform_signups WHERE token_hash = ? AND rzp_subscription_id IS NULL AND paid_payment_id IS NULL", row.token_hash);
       return redirect(`${site}/signup?error=link_expired`);
     }
     const { adminUrl } = urlsFor(c, row.slug);
@@ -270,9 +274,34 @@ export function register(r: Router): void {
     signupOn(c);
     const b = await c.body(tokenBody.extend({
       razorpay_payment_id: z.string().regex(/^pay_[A-Za-z0-9]{6,40}$/),
-      razorpay_subscription_id: z.string().regex(/^sub_[A-Za-z0-9]{6,40}$/),
+      razorpay_order_id: z.string().regex(/^order_[A-Za-z0-9]{6,40}$/).optional(),
+      razorpay_subscription_id: z.string().regex(/^sub_[A-Za-z0-9]{6,40}$/).optional(),
       razorpay_signature: z.string().regex(/^[a-fA-F0-9]{64}$/),
-    }));
+    }).refine((v) => !!v.razorpay_order_id || !!v.razorpay_subscription_id, { message: "razorpay_order_id is required" }));
     return json(await checkoutVerify(c.svc, b.token, b), 200, { "cache-control": "no-store" });
   }, { noTenant: true, rate: { limit: 20, windowSec: 600, name: "platform-checkout-verify" } });
+
+  /* ---------------- pay again / set up automatic renewal (linked from e-mails; the page is served here, see billing/renewPage.ts) ---------------- */
+  r.get("/api/platform/renew", async () => {
+    const nonce = randomToken(16);
+    return text(renewPageHtml(nonce), 200, "text/html; charset=utf-8", { "content-security-policy": renewPageCsp(nonce), "cache-control": "no-store" });
+  }, { noTenant: true, rate: { limit: 60, windowSec: 600, name: "platform-renew-page" } });
+  const renewBody = z.object({ token: z.string().min(20).max(200) });
+  r.post("/api/platform/renew/info", async (c) => {
+    const b = await c.body(renewBody);
+    return json(await renewInfo(c.svc, b.token), 200, NO_STORE);
+  }, { noTenant: true, rate: { limit: 60, windowSec: 600, name: "platform-renew-info" } });
+  r.post("/api/platform/renew/start", async (c) => {
+    const b = await c.body(renewBody.extend({ mode: z.enum(["pay", "auto"]) }));
+    return json(await startRenewal(c.svc, b.token, b.mode), 200, NO_STORE);
+  }, { noTenant: true, rate: { limit: 20, windowSec: 600, name: "platform-renew-start" } });
+  r.post("/api/platform/renew/verify", async (c) => {
+    const b = await c.body(renewBody.extend({
+      razorpay_payment_id: z.string().regex(/^pay_[A-Za-z0-9]{6,40}$/),
+      razorpay_order_id: z.string().regex(/^order_[A-Za-z0-9]{6,40}$/).optional(),
+      razorpay_subscription_id: z.string().regex(/^sub_[A-Za-z0-9]{6,40}$/).optional(),
+      razorpay_signature: z.string().regex(/^[a-fA-F0-9]{64}$/),
+    }));
+    return json(await verifyRenewal(c.svc, b.token, b), 200, NO_STORE);
+  }, { noTenant: true, rate: { limit: 20, windowSec: 600, name: "platform-renew-verify" } });
 }

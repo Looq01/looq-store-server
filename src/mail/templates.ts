@@ -152,6 +152,64 @@ export function planPaidMail(to: string, name: string, storeName: string, shopUr
   return { to, subject: `Payment received: ${storeName} is live`, tag: "plan-paid", ...l };
 }
 
+const PLATFORM_LOGO = "https://looqstore.com/email-logo.png";
+const AUTO_RENEW_PROMO = (autoRenewUrl: string) => ({
+  title: "Never miss a renewal",
+  body: "Save a card or set up UPI AutoPay and your plan renews by itself each month. It's optional, and you can stop it any time.",
+  cta: { label: "Set up automatic renewal", url: autoRenewUrl },
+});
+
+/** First payment (or a manual renewal) confirmed: thanks, the shop is live / renewed, and an optional nudge to set up automatic renewal. */
+export function paymentReceivedMail(o: { to: string; name: string; storeName: string; shopUrl: string; adminUrl: string; amount: string; paidUntil: string; autoRenewUrl: string; first: boolean }): MailMessage {
+  const host = o.shopUrl.replace(/^https?:\/\//, "");
+  const l = layout({
+    store: "looq store", logoUrl: PLATFORM_LOGO,
+    preheader: o.first ? `Payment received. ${o.storeName} is live at ${host}.` : `Payment received. ${o.storeName} is paid until ${o.paidUntil}.`,
+    heading: o.first ? "Payment received: your shop is live" : "Payment received: your plan is renewed",
+    lines: [`Hi ${o.name || "there"},`,
+      o.first ? `Thank you! We received ${o.amount} for the looq store Hosted plan, and ${o.storeName} is now open at ${host}.` : `Thank you! We received ${o.amount} for the looq store Hosted plan.`,
+      `${o.storeName} is paid until ${o.paidUntil}.`,
+      "Want to stop thinking about renewals? Set up automatic renewal with a card or UPI AutoPay. Nothing is charged now: the first automatic charge happens when this month ends."],
+    cta: { label: "Set up automatic renewal", url: o.autoRenewUrl },
+    after: ["This is optional. If you skip it, we'll email you a one-click link to pay again before this month ends, and your shop never stops without warning.", "Razorpay sends the payment receipt separately."],
+    foot: "You're receiving this because you bought the looq store Hosted plan.",
+    ...(o.adminUrl ? { promo: { title: o.first ? "Next: add your products" : "Your shop admin", body: o.first ? "Sign in to your admin and connect your Google Sheet, Excel or CSV file. Until then your shop shows sample products." : "Orders, products and settings live in your admin.", cta: { label: "Open my shop admin", url: o.adminUrl } } } : {}),
+  });
+  return { to: o.to, subject: o.first ? `Payment received: ${o.storeName} is live` : `Payment received: ${o.storeName} is renewed`, tag: "plan-payment-received", ...l };
+}
+
+/** Manual payers: the paid month is about to end. One click creates a fresh one-time payment. */
+export function renewalReminderMail(o: { to: string; name: string; storeName: string; days: number; endsOn: string; amount: string; payUrl: string; autoRenewUrl: string }): MailMessage {
+  const when = o.days <= 1 ? "tomorrow" : `in ${o.days} days`;
+  const l = layout({
+    store: "looq store", logoUrl: PLATFORM_LOGO,
+    preheader: `${o.storeName} renews ${when}. Pay ${o.amount} to keep your shop open.`, heading: `Your shop renews ${when}: pay now`,
+    lines: [`Hi ${o.name || "there"},`, `Your looq store Hosted plan for ${o.storeName} runs until ${o.endsOn}. To keep your shop open, pay ${o.amount} + GST for the next month.`, "One click opens a secure payment page (card, UPI or QR). It takes a minute."],
+    cta: { label: `Pay ${o.amount} now`, url: o.payUrl },
+    after: ["If you don't pay, your shop keeps working for 3 more days after that date and then pauses. Nothing is deleted."],
+    foot: "You're receiving this because you bought the looq store Hosted plan and pay month by month.",
+    promo: AUTO_RENEW_PROMO(o.autoRenewUrl),
+  });
+  return { to: o.to, subject: `${o.storeName} renews ${when}: pay ${o.amount} to keep it open`, tag: "plan-renewal-reminder", ...l };
+}
+
+/** The paid month ended (still in the grace days), or the grace is over and the shop is paused. */
+export function paymentDueMail(o: { to: string; name: string; storeName: string; paused: boolean; endedOn: string; pausesOn: string; amount: string; payUrl: string; autoRenewUrl: string; adminUrl: string }): MailMessage {
+  const l = layout({
+    store: "looq store", logoUrl: PLATFORM_LOGO,
+    preheader: o.paused ? `${o.storeName} is paused. Pay ${o.amount} to open it again.` : `Payment due for ${o.storeName}. Your shop stays open until ${o.pausesOn}.`,
+    heading: o.paused ? "Your shop is paused" : "Payment due: your plan has ended",
+    lines: [`Hi ${o.name || "there"},`,
+      o.paused ? `Your looq store Hosted plan for ${o.storeName} ended on ${o.endedOn} and the grace days are over, so your shop is paused. Your products and orders are safe.` : `Your looq store Hosted plan for ${o.storeName} ended on ${o.endedOn}. Your shop stays open until ${o.pausesOn}; after that it pauses.`,
+      o.paused ? `Pay ${o.amount} + GST and it opens again straight away.` : `Pay ${o.amount} + GST to keep it open.`],
+    cta: { label: o.paused ? `Pay ${o.amount} and reopen my shop` : `Pay ${o.amount} now`, url: o.payUrl },
+    after: o.paused && o.adminUrl ? ["You can also pay from Settings, Plan & billing in your admin."] : [],
+    foot: "You're receiving this because you bought the looq store Hosted plan and pay month by month.",
+    promo: AUTO_RENEW_PROMO(o.autoRenewUrl),
+  });
+  return { to: o.to, subject: o.paused ? `${o.storeName} is paused: pay ${o.amount} to reopen it` : `Payment due for ${o.storeName}`, tag: o.paused ? "plan-paused" : "plan-payment-due", ...l };
+}
+
 export function alreadyRegisteredMail(store: string, to: string, resetUrl: string): MailMessage {
   const l = layout({
     store, preheader: `You already have an account at ${store}.`, heading: "You already have an account",

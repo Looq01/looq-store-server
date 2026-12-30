@@ -1,5 +1,7 @@
 // Hosted-plan billing tests: trial with card, one subscription per shop under concurrency, idempotent retries, signature checks,
 // webhook de-duplication, out-of-order snapshots, self-healing after missed webhooks, cancel, and the "shop paused" guard.
+// One-time Orders (the first payment, manual renewals): order success provisions the shop, bad signatures are refused, webhook
+// replays are idempotent, optional auto-renew, renewal reminders for manual payers, and the 3-day grace period.
 // Razorpay is mocked: nothing real is called.
 // Run: npx tsc -p tsconfig.json && node tests/billing.test.mjs
 import assert from "node:assert/strict";
@@ -15,6 +17,8 @@ const { NodeSqlite } = await dist("storage/sqlite.js");
 const { MemoryKv } = await dist("storage/kv.js");
 const { createTenant, tenantBySlug } = await dist("tenancy/tenants.js");
 const { assertShopOpen, syncSubscription } = await dist("billing/index.js");
+const { renewToken, runBillingSweep } = await dist("billing/orders.js");
+const { devOutbox, clearDevOutbox } = await dist("mail/index.js");
 
 const db = new NodeSqlite(":memory:");
 db.migrate(resolve(root, "migrations"));
@@ -31,7 +35,7 @@ console.log = () => {}; console.error = () => {}; console.warn = () => {};
 const say = (s) => realLog(s);
 
 /* ---- Razorpay mock ---- */
-const rz = { plans: [], creates: [], gets: 0, cancels: [], subs: new Map(), seq: 0, failGet: 0 };
+const rz = { plans: [], creates: [], gets: 0, cancels: [], subs: new Map(), seq: 0, failGet: 0, orders: new Map(), orderCreates: [], payments: new Map(), captures: [] };
 const realFetch = globalThis.fetch;
 const jsonRes = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { "content-type": "application/json" } });
 globalThis.fetch = async (input, init = {}) => {
@@ -47,7 +51,23 @@ globalThis.fetch = async (input, init = {}) => {
     rz.subs.set(id, { id, status: "created", plan_id: b.plan_id, notes: b.notes, current_end: null, paid_count: 0 });
     return jsonRes(rz.subs.get(id));
   }
-  let m = path.match(/^\/v1\/subscriptions\/([^/]+)$/);
+  if (path === "/v1/orders" && init.method === "POST") {
+    const b = JSON.parse(init.body); rz.orderCreates.push(b);
+    const id = `order_T${++rz.seq}abcdef`;
+    rz.orders.set(id, { id, status: "created", amount: b.amount, amount_paid: 0, currency: b.currency, notes: b.notes ?? [] });
+    return jsonRes(rz.orders.get(id));
+  }
+  let m = path.match(/^\/v1\/orders\/([^/]+)$/);
+  if (m && init.method === "GET") return jsonRes(rz.orders.get(m[1]) ?? {}, rz.orders.has(m[1]) ? 200 : 404);
+  m = path.match(/^\/v1\/orders\/([^/]+)\/payments$/);
+  if (m && init.method === "GET") return jsonRes({ items: rz.payments.get(m[1]) ?? [] });
+  m = path.match(/^\/v1\/payments\/([^/]+)\/capture$/);
+  if (m && init.method === "POST") {
+    rz.captures.push(m[1]);
+    for (const [oid, list] of rz.payments) for (const p of list) if (p.id === m[1]) { p.status = "captured"; const o = rz.orders.get(oid); o.status = "paid"; o.amount_paid = o.amount; return jsonRes(p); }
+    return jsonRes({}, 404);
+  }
+  m = path.match(/^\/v1\/subscriptions\/([^/]+)$/);
   if (m && init.method === "GET") { rz.gets++; if (rz.failGet > 0) { rz.failGet--; return jsonRes({}, 500); } return jsonRes(rz.subs.get(m[1]) ?? {}, rz.subs.has(m[1]) ? 200 : 404); }
   m = path.match(/^\/v1\/subscriptions\/([^/]+)\/cancel$/);
   if (m && init.method === "POST") { rz.cancels.push({ id: m[1], ...JSON.parse(init.body) }); const s = rz.subs.get(m[1]); s.status = "cancelled"; return jsonRes(s); }
@@ -66,6 +86,14 @@ async function call(method, path, { body, headers = {}, tenant = "shop1", admin 
   return { status: res.status, json: j, text };
 }
 const status = async (tenant = "shop1") => (await call("GET", "/api/admin/billing", { tenant })).json;
+const signOrder = (orderId, payId) => createHmac("sha256", KEY_SECRET).update(`${orderId}|${payId}`).digest("hex");
+/** Mock: the customer paid this order (status "captured" = auto-capture; "authorized" = the account captures manually) */
+const payOrder = (orderId, payId, status = "captured") => {
+  const o = rz.orders.get(orderId);
+  rz.payments.set(orderId, [...(rz.payments.get(orderId) ?? []), { id: payId, status, amount: o.amount, currency: o.currency, order_id: orderId }]);
+  if (status === "captured") { o.status = "paid"; o.amount_paid = o.amount; } else o.status = "attempted";
+};
+const orderEvent = (orderId, event = "order.paid") => ({ event, payload: { order: { entity: { id: orderId } } } });
 const sign = (payId, subId) => createHmac("sha256", KEY_SECRET).update(`${payId}|${subId}`).digest("hex");
 const hook = (ev, id) => { const raw = JSON.stringify(ev); return call("POST", "/webhooks/billing/razorpay", { admin: false, raw, headers: { "content-type": "application/json", "x-razorpay-signature": createHmac("sha256", HOOK_SECRET).update(raw).digest("hex"), "x-razorpay-event-id": id } }); };
 const subEvent = (subId, event = "subscription.charged") => ({ event, payload: { subscription: { entity: { id: subId } } } });
@@ -248,25 +276,35 @@ await t("pay-first: the e-mail link goes to looqstore.com/checkout and creates N
   assert.equal(check.json.available, false, "the address stays reserved while they pay");
 });
 
-await t("pay-first: start is idempotent and creates ONE subscription under parallel clicks", async () => {
-  const token = globalThis.__payfirst, before = rz.creates.length;
+await t("pay-first: start is idempotent and creates ONE one-time order under parallel clicks", async () => {
+  const token = globalThis.__payfirst, before = rz.orderCreates.length, subsBefore = rz.creates.length;
   const [a, b] = await Promise.all([pub("/api/platform/checkout/start", { token }), pub("/api/platform/checkout/start", { token })]);
   const ok = [a, b].filter((r) => r.status === 200);
   assert.ok(ok.length >= 1, `${a.status} ${b.status}`);
   assert.ok([a, b].every((r) => r.status === 200 || r.json?.error?.code === "billing_in_progress"));
-  assert.equal(rz.creates.length - before, 1, "exactly one subscription created");
+  assert.equal(rz.orderCreates.length - before, 1, "exactly one order created");
+  assert.equal(rz.creates.length, subsBefore, "NO recurring subscription is created for the first payment");
   const again = await pub("/api/platform/checkout/start", { token });
-  assert.equal(again.json.subscriptionId, ok[0].json.subscriptionId, "same unpaid subscription handed back");
-  assert.equal(rz.creates.at(-1).notes.shop, "payfirst"); assert.equal(rz.creates.at(-1).start_at, undefined);
-  globalThis.__payfirstSub = again.json.subscriptionId;
+  assert.equal(again.json.orderId, ok[0].json.orderId, "same unpaid order handed back");
+  assert.equal(again.json.amount, 19900); assert.equal(again.json.currency, "INR"); assert.equal(again.json.keyId, "rzp_test_BILL123");
+  const o = rz.orderCreates.at(-1);
+  assert.equal(o.amount, 19900); assert.equal(o.notes.kind, "signup"); assert.equal(o.notes.shop, "payfirst");
+  globalThis.__payfirstOrder = again.json.orderId;
 });
 
-await t("pay-first: a forged payment creates nothing; a real one creates the shop once and signs the owner in", async () => {
-  const token = globalThis.__payfirst, sub = globalThis.__payfirstSub;
-  const bad = await pub("/api/platform/checkout/verify", { token, razorpay_payment_id: "pay_FAKE000001", razorpay_subscription_id: sub, razorpay_signature: "0".repeat(64) });
-  assert.equal(bad.status, 400); assert.equal(await tenantBySlug(svc, "payfirst"), null);
-  rz.subs.get(sub).status = "active"; rz.subs.get(sub).current_end = now() + 30 * 86400; rz.subs.get(sub).paid_count = 1;
-  const body = { token, razorpay_payment_id: "pay_REAL000001", razorpay_subscription_id: sub, razorpay_signature: sign("pay_REAL000001", sub) };
+await t("pay-first: a forged signature creates nothing; an unpaid order creates nothing; a real payment creates the shop once", async () => {
+  const token = globalThis.__payfirst, order = globalThis.__payfirstOrder;
+  const bad = await pub("/api/platform/checkout/verify", { token, razorpay_payment_id: "pay_FAKE000001", razorpay_order_id: order, razorpay_signature: "0".repeat(64) });
+  assert.equal(bad.status, 400); assert.equal(bad.json.error.code, "invalid_signature"); assert.equal(await tenantBySlug(svc, "payfirst"), null);
+  const wrongOrder = await pub("/api/platform/checkout/verify", { token, razorpay_payment_id: "pay_FAKE000001", razorpay_order_id: "order_SOMEONEELSE1", razorpay_signature: signOrder("order_SOMEONEELSE1", "pay_FAKE000001") });
+  assert.equal(wrongOrder.status, 404, "another order can't be claimed");
+  assert.equal((await pub("/api/platform/checkout/verify", { token, razorpay_payment_id: "pay_FAKE000001", razorpay_signature: "0".repeat(64) })).status, 422, "order or subscription id required");
+  // a valid signature but Razorpay says the order is not settled: no shop
+  const early = await pub("/api/platform/checkout/verify", { token, razorpay_payment_id: "pay_EARLY00001", razorpay_order_id: order, razorpay_signature: signOrder(order, "pay_EARLY00001") });
+  assert.equal(early.json.state, "processing"); assert.equal(await tenantBySlug(svc, "payfirst"), null);
+  payOrder(order, "pay_REAL000001");
+  const body = { token, razorpay_payment_id: "pay_REAL000001", razorpay_order_id: order, razorpay_signature: signOrder(order, "pay_REAL000001") };
+  clearDevOutbox();
   const [v1, v2] = await Promise.all([pub("/api/platform/checkout/verify", body), pub("/api/platform/checkout/verify", body)]);
   assert.ok([v1, v2].some((v) => v.json?.state === "ready"), `${v1.text} ${v2.text}`);
   const ready = [v1, v2].find((v) => v.json?.state === "ready");
@@ -274,41 +312,186 @@ await t("pay-first: a forged payment creates nothing; a real one creates the sho
   assert.equal((await db.first("SELECT COUNT(*) AS n FROM tenants WHERE slug = 'payfirst'")).n, 1, "one shop");
   const t1 = await tenantBySlug(svc, "payfirst");
   assert.equal((await db.first("SELECT role, email_verified FROM users WHERE tenant_id = ?", t1.id)).role, "admin");
-  assert.equal((await db.first("SELECT status FROM billing_subscriptions WHERE tenant_id = ?", t1.id)).status, "active");
+  const b1 = await db.first("SELECT * FROM billing_subscriptions WHERE tenant_id = ?", t1.id);
+  assert.equal(b1.status, "active"); assert.equal(b1.renewal_mode, "manual"); assert.equal(b1.rzp_subscription_id, null);
+  const month = b1.paid_until - now();
+  assert.ok(month > 27 * 86400 && month < 32 * 86400, `paid for one month (${month / 86400} days)`);
+  assert.equal((await db.first("SELECT COUNT(*) AS n FROM billing_payments WHERE tenant_id = ?", t1.id)).n, 1);
   assert.equal(await paused("payfirst"), false, "paid shop is open");
+  const s = await status("payfirst");
+  assert.equal(s.state, "active"); assert.equal(s.renewalMode, "manual"); assert.equal(s.canSell, true);
+  const mails = devOutbox().filter((m) => m.to === "owner@payfirst.test");
+  assert.equal(mails.length, 1, "exactly one 'payment received' mail"); assert.match(mails[0].subject, /Payment received: Pay First is live/);
+  assert.match(mails[0].text, /\/api\/platform\/renew\?t=[^&\s]+&mode=auto/, "the mail nudges to set up automatic renewal");
   const again = await pub("/api/platform/checkout/verify", body);
   assert.equal(again.json.state, "ready"); assert.equal((await db.first("SELECT COUNT(*) AS n FROM tenants WHERE slug = 'payfirst'")).n, 1);
   assert.equal((await pub("/api/platform/checkout/info", { token })).json.state, "ready");
+  const info = await pub("/api/platform/checkout/info", { token });
+  assert.match(info.json.autoRenewUrl, /mode=auto/, "post-payment step: set up automatic renewal");
+  globalThis.__payfirstTenant = t1.id;
 });
 
-await t("pay-first: browser closed after paying -> the webhook creates the shop on its own", async () => {
+await t("pay-first: the first payment is a plain one-time order (no mandate, nothing for UPI AutoPay to fail on)", async () => {
+  // the order carries no recurring/subscription fields: nothing for a UPI mandate to fail on
+  const o = rz.orderCreates.at(-1);
+  assert.deepEqual(Object.keys(o).sort(), ["amount", "currency", "notes", "receipt"]);
+});
+
+await t("pay-first: browser closed after paying -> the order.paid webhook creates the shop; replays change nothing", async () => {
   const raw = `signup-hooked-${Date.now()}`;
   await db.run("INSERT INTO platform_signups (token_hash, slug, store_name, name, email, password_hash, created_at, expires_at) VALUES (?,?,?,?,?,?,?,?)",
     sha(raw), "hooked", "Hooked", "Owner", "owner@hooked.test", await hashPassword("pw-123456789"), new Date().toISOString(), now() + 3600);
   const res = await handle(new Request(`http://localhost/api/platform/verify?token=${raw}`, { headers: { "x-forwarded-for": "10.9.0.2" }, redirect: "manual" }), svc);
   const token = res.headers.get("location").split("#")[1];
   const s = await pub("/api/platform/checkout/start", { token });
-  rz.subs.get(s.json.subscriptionId).status = "active";
-  const h = await hook(subEvent(s.json.subscriptionId, "subscription.activated"), `evt_signup_${Date.now()}`);
+  const early = await hook(orderEvent(s.json.orderId), `evt_early_${Date.now()}`);
+  assert.equal(early.json.signup, "not_paid"); assert.equal(await tenantBySlug(svc, "hooked"), null, "an unpaid order never creates a shop");
+  payOrder(s.json.orderId, "pay_HOOKED00001", "authorized"); // an account on manual capture: we capture it
+  const h = await hook(orderEvent(s.json.orderId), `evt_signup_${Date.now()}`);
   assert.equal(h.status, 200, h.text); assert.equal(h.json.signup, "provisioned");
+  assert.deepEqual(rz.captures, ["pay_HOOKED00001"]);
   assert.ok(await tenantBySlug(svc, "hooked"), "shop created by the webhook");
   assert.equal((await pub("/api/platform/checkout/info", { token })).json.state, "ready");
-  const dup = await hook(subEvent(s.json.subscriptionId, "subscription.charged"), `evt_signup2_${Date.now()}`);
-  assert.equal(dup.status, 200); assert.equal((await db.first("SELECT COUNT(*) AS n FROM tenants WHERE slug = 'hooked'")).n, 1);
+  const dup = await hook({ event: "payment.captured", payload: { payment: { entity: { id: "pay_HOOKED00001", order_id: s.json.orderId } } } }, `evt_signup2_${Date.now()}`);
+  assert.equal(dup.status, 200);
+  assert.equal((await db.first("SELECT COUNT(*) AS n FROM tenants WHERE slug = 'hooked'")).n, 1);
+  assert.equal((await db.first("SELECT COUNT(*) AS n FROM billing_payments WHERE payment_id = 'pay_HOOKED00001'")).n, 1, "webhook replay: one payment record");
+  assert.equal((await db.first("SELECT COUNT(*) AS n FROM billing_meta WHERE key = 'mail:paid:pay_HOOKED00001'")).n, 1);
 });
 
-await t("pay-first: an unpaid subscription never creates a shop (webhook or verify)", async () => {
+await t("pay-first: a sign-up still holding a legacy subscription is cancelled when it pays by order, so it can never double charge", async () => {
+  const raw = `signup-legacy-${Date.now()}`;
+  await db.run("INSERT INTO platform_signups (token_hash, slug, store_name, name, email, password_hash, created_at, expires_at) VALUES (?,?,?,?,?,?,?,?)",
+    sha(raw), "legacyup", "Legacy Up", "Owner", "owner@legacy.test", await hashPassword("pw-123456789"), new Date().toISOString(), now() + 3600);
+  const res = await handle(new Request(`http://localhost/api/platform/verify?token=${raw}`, { headers: { "x-forwarded-for": "10.9.0.4" }, redirect: "manual" }), svc);
+  const token = res.headers.get("location").split("#")[1];
+  rz.subs.set("sub_LEGACY00001", { id: "sub_LEGACY00001", status: "created", notes: {}, current_end: null, paid_count: 0 });
+  await db.run("UPDATE platform_signups SET rzp_subscription_id = 'sub_LEGACY00001' WHERE token_hash = ?", sha(raw));
+  const s = await pub("/api/platform/checkout/start", { token });
+  assert.equal(s.status, 200, s.text); assert.match(s.json.orderId, /^order_/);
+  assert.equal(rz.cancels.at(-1).id, "sub_LEGACY00001");
+});
+
+await t("pay-first: an unpaid order never creates a shop (webhook or verify)", async () => {
   const raw = `signup-unpaid-${Date.now()}`;
   await db.run("INSERT INTO platform_signups (token_hash, slug, store_name, name, email, password_hash, created_at, expires_at) VALUES (?,?,?,?,?,?,?,?)",
     sha(raw), "unpaid", "Unpaid", "Owner", "owner@unpaid.test", await hashPassword("pw-123456789"), new Date().toISOString(), now() + 3600);
   const res = await handle(new Request(`http://localhost/api/platform/verify?token=${raw}`, { headers: { "x-forwarded-for": "10.9.0.3" }, redirect: "manual" }), svc);
   const token = res.headers.get("location").split("#")[1];
   const s = await pub("/api/platform/checkout/start", { token });
-  const h = await hook(subEvent(s.json.subscriptionId, "subscription.pending"), `evt_unpaid_${Date.now()}`);
+  const h = await hook(orderEvent(s.json.orderId), `evt_unpaid_${Date.now()}`);
   assert.equal(h.json.signup, "not_paid"); assert.equal(await tenantBySlug(svc, "unpaid"), null);
-  rz.subs.get(s.json.subscriptionId).status = "halted";
-  const v = await pub("/api/platform/checkout/verify", { token, razorpay_payment_id: "pay_HALT000001", razorpay_subscription_id: s.json.subscriptionId, razorpay_signature: sign("pay_HALT000001", s.json.subscriptionId) });
-  assert.equal(v.status, 402); assert.equal(await tenantBySlug(svc, "unpaid"), null);
+});
+
+/* ---------------- manual payers: pay-again link, reminders, grace, optional auto-renew ---------------- */
+const tidOf = () => globalThis.__payfirstTenant;
+const setPaidUntil = (sec) => db.run("UPDATE billing_subscriptions SET paid_until = ?, current_end = ? WHERE tenant_id = ?", sec, sec, tidOf());
+const mailsTo = (to) => devOutbox().filter((m) => m.to === to);
+
+await t("pay-again link: a fresh one-time order; forged proof refused; a real payment extends from the paid end, once", async () => {
+  const token = await renewToken(svc, tidOf());
+  assert.equal((await pub("/api/platform/renew/info", { token: token.slice(0, -2) + "00" })).status, 404, "a tampered link is refused");
+  const info = await pub("/api/platform/renew/info", { token });
+  assert.equal(info.status, 200, info.text); assert.equal(info.json.shop, "Pay First"); assert.equal(info.json.autoRenew, false);
+  const page = await call("GET", "/api/platform/renew?t=x", { admin: false, tenant: undefined });
+  assert.equal(page.status, 200); assert.match(page.text, /checkout\.razorpay\.com/); assert.match(page.text, /show_default_blocks/);
+  const end0 = (await db.first("SELECT paid_until FROM billing_subscriptions WHERE tenant_id = ?", tidOf())).paid_until;
+  const st = await pub("/api/platform/renew/start", { token, mode: "pay" });
+  assert.equal(st.status, 200, st.text); assert.match(st.json.orderId, /^order_/);
+  assert.equal(rz.orderCreates.at(-1).notes.kind, "renewal"); assert.equal(rz.orderCreates.at(-1).notes.tenant_id, tidOf());
+  const bad = await pub("/api/platform/renew/verify", { token, razorpay_payment_id: "pay_RENEW000001", razorpay_order_id: st.json.orderId, razorpay_signature: "f".repeat(64) });
+  assert.equal(bad.status, 400); assert.equal((await db.first("SELECT paid_until FROM billing_subscriptions WHERE tenant_id = ?", tidOf())).paid_until, end0, "nothing changed");
+  payOrder(st.json.orderId, "pay_RENEW000001");
+  const body = { token, razorpay_payment_id: "pay_RENEW000001", razorpay_order_id: st.json.orderId, razorpay_signature: signOrder(st.json.orderId, "pay_RENEW000001") };
+  const v = await pub("/api/platform/renew/verify", body);
+  assert.equal(v.status, 200, v.text); assert.equal(v.json.state, "paid");
+  const end1 = (await db.first("SELECT paid_until FROM billing_subscriptions WHERE tenant_id = ?", tidOf())).paid_until;
+  assert.ok(end1 - end0 > 27 * 86400 && end1 - end0 < 32 * 86400, "one more month, counted from the paid end (no days lost)");
+  await pub("/api/platform/renew/verify", body); // browser retry
+  await hook(orderEvent(st.json.orderId), `evt_renew_${Date.now()}`); // webhook for the same payment
+  assert.equal((await db.first("SELECT paid_until FROM billing_subscriptions WHERE tenant_id = ?", tidOf())).paid_until, end1, "replays never extend twice");
+  assert.equal((await db.first("SELECT COUNT(*) AS n FROM billing_payments WHERE tenant_id = ?", tidOf())).n, 2);
+  // a payment of another shop's order can't be applied to this one
+  const other = await createTenant(svc, "elsewhere", "Elsewhere", { source: { kind: "demo" } });
+  const ot = await renewToken(svc, other.id);
+  const os = await pub("/api/platform/renew/start", { token: ot, mode: "pay" });
+  payOrder(os.json.orderId, "pay_OTHER0000001");
+  const steal = await pub("/api/platform/renew/verify", { token, razorpay_payment_id: "pay_OTHER0000001", razorpay_order_id: os.json.orderId, razorpay_signature: signOrder(os.json.orderId, "pay_OTHER0000001") });
+  assert.equal(steal.status, 409);
+});
+
+await t("manual payer: reminder 3 days before the end (once), 'payment due' at expiry, shop open for the 3 grace days, then 'paused'", async () => {
+  const email = "owner@payfirst.test";
+  await setPaidUntil(now() + 20 * 86400);
+  clearDevOutbox();
+  assert.equal((await runBillingSweep(svc)).sent, 0, "too early for a reminder");
+  await setPaidUntil(now() + 2 * 86400 + 60);
+  assert.equal((await runBillingSweep(svc)).sent, 1);
+  let m = mailsTo(email); assert.equal(m.length, 1);
+  assert.match(m[0].subject, /renews in 3 days|renews in 2 days/); assert.match(m[0].text, /\/api\/platform\/renew\?t=[^&\s]+&mode=pay/);
+  assert.equal((await runBillingSweep(svc)).sent, 0, "the same reminder is never sent twice"); assert.equal(mailsTo(email).length, 1);
+  // the paid month ended an hour ago: due notice, shop still open (grace)
+  await setPaidUntil(now() - 3600);
+  assert.equal((await runBillingSweep(svc)).sent, 1);
+  m = mailsTo(email); assert.match(m[0].subject, /^Payment due for Pay First$/);
+  assert.equal(await paused("payfirst"), false, "grace period: still selling");
+  assert.equal((await status("payfirst")).state, "past_due");
+  assert.equal((await runBillingSweep(svc)).sent, 0);
+  // 2 days 23 h after the end: still inside the grace; 3 days 1 h: paused
+  await setPaidUntil(now() - (3 * 86400 - 3600));
+  assert.equal(await paused("payfirst"), false, "day 3 of grace: open");
+  await setPaidUntil(now() - (3 * 86400 + 3600));
+  assert.equal(await paused("payfirst"), true, "grace over: the shop pauses");
+  assert.equal((await status("payfirst")).state, "inactive");
+  assert.equal((await runBillingSweep(svc)).sent, 1);
+  m = mailsTo(email); assert.match(m[0].subject, /is paused/);
+  assert.equal((await runBillingSweep(svc)).sent, 0);
+  // paying again reopens it at once
+  const st = await pub("/api/platform/renew/start", { token: await renewToken(svc, tidOf()), mode: "pay" });
+  payOrder(st.json.orderId, "pay_REOPEN00001");
+  const v = await pub("/api/platform/renew/verify", { token: await renewToken(svc, tidOf()), razorpay_payment_id: "pay_REOPEN00001", razorpay_order_id: st.json.orderId, razorpay_signature: signOrder(st.json.orderId, "pay_REOPEN00001") });
+  assert.equal(v.json.state, "paid"); assert.equal(await paused("payfirst"), false);
+  const end = (await db.first("SELECT paid_until FROM billing_subscriptions WHERE tenant_id = ?", tidOf())).paid_until;
+  assert.ok(end > now() + 27 * 86400, "a lapsed shop is counted from today, not from the old end");
+});
+
+await t("optional auto-renew: a mandate that starts when the paid month ends; once live there are no more manual reminders", async () => {
+  const token = await renewToken(svc, tidOf());
+  const end = (await db.first("SELECT paid_until FROM billing_subscriptions WHERE tenant_id = ?", tidOf())).paid_until;
+  const st = await pub("/api/platform/renew/start", { token, mode: "auto" });
+  assert.equal(st.status, 200, st.text); assert.match(st.json.subscriptionId, /^sub_/);
+  const made = rz.creates.at(-1);
+  assert.equal(made.start_at, end, "first automatic charge happens when the paid month ends, nothing is charged now");
+  assert.equal(made.notes.kind, "autorenew"); assert.equal(made.notes.tenant_id, tidOf());
+  assert.equal((await pub("/api/platform/renew/start", { token, mode: "auto" })).json.subscriptionId, st.json.subscriptionId, "idempotent");
+  const subId2 = st.json.subscriptionId;
+  const bad = await pub("/api/platform/renew/verify", { token, razorpay_payment_id: "pay_MANDATE0001", razorpay_subscription_id: subId2, razorpay_signature: "a".repeat(64) });
+  assert.equal(bad.status, 400);
+  assert.equal((await db.first("SELECT renewal_mode FROM billing_subscriptions WHERE tenant_id = ?", tidOf())).renewal_mode, "manual");
+  rz.subs.get(subId2).status = "authenticated";
+  const v = await pub("/api/platform/renew/verify", { token, razorpay_payment_id: "pay_MANDATE0001", razorpay_subscription_id: subId2, razorpay_signature: sign("pay_MANDATE0001", subId2) });
+  assert.equal(v.status, 200, v.text); assert.equal(v.json.state, "autorenew");
+  const row = await db.first("SELECT renewal_mode, rzp_subscription_id, paid_until FROM billing_subscriptions WHERE tenant_id = ?", tidOf());
+  assert.equal(row.renewal_mode, "auto"); assert.equal(row.rzp_subscription_id, subId2); assert.equal(row.paid_until, end, "the paid month is kept");
+  assert.equal(await paused("payfirst"), false);
+  await setPaidUntil(now() + 2 * 86400);
+  clearDevOutbox();
+  assert.equal((await runBillingSweep(svc)).sent, 0, "auto payers get no manual reminders");
+  assert.equal((await pub("/api/platform/renew/start", { token, mode: "pay" })).json.error.code, "auto_renew_on");
+  // the mandate's first charge lands: Razorpay's snapshot wins
+  Object.assign(rz.subs.get(subId2), { status: "active", current_end: now() + 30 * 86400, paid_count: 1 });
+  await hook(subEvent(subId2, "subscription.charged"), `evt_auto_${Date.now()}`);
+  assert.equal((await status("payfirst")).state, "active");
+  // the mandate stops (halted): back to manual, reminders resume
+  rz.subs.get(subId2).status = "halted"; rz.subs.get(subId2).current_end = now() + 2 * 86400;
+  await syncSubscription(svc, tidOf(), subId2);
+  assert.equal((await db.first("SELECT renewal_mode FROM billing_subscriptions WHERE tenant_id = ?", tidOf())).renewal_mode, "manual");
+});
+
+await t("migration keeps existing subscription shops on auto-renew (the live card subscriber keeps renewing)", async () => {
+  const r = await db.first("SELECT renewal_mode, paid_until FROM billing_subscriptions WHERE tenant_id = ?", (await tenantBySlug(svc, "shop3")).id);
+  assert.equal(r.renewal_mode, "auto"); assert.equal(r.paid_until, null);
+  assert.equal((await status("shop3")).state, "active");
 });
 
 say(`billing: ${passed} passed`);
