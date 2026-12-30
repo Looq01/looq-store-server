@@ -14,6 +14,7 @@ import { clampInt } from "../commerce/util.js";
 import { bodyZ, parseZ } from "../sources/types.js";
 import { audit } from "../integrations/store.js";
 import { billingStatus, cancelSubscription, startSubscription, verifyCheckout } from "../billing/index.js";
+import { renewLinks } from "../billing/orders.js";
 
 const NO_STORE = { "cache-control": "no-store" };
 const ok = (data: unknown, status = 200) => json(data, status, NO_STORE);
@@ -61,7 +62,16 @@ export function register(r: Router): void {
   // Owners only (not staff): this holds the keys to the owner's gateway account.
   const requireOwner = async (c: Ctx) => { const p = await c.requireAdmin(); if (p.via !== "key" && p.user.role !== "admin") throw forbidden("owner_only", "Only the store owner can change payment provider settings"); };
   /* ---- hosted-plan billing (owner pays looq store). Staff can see the state; only the owner can start or cancel. ---- */
-  r.get("/api/admin/billing", async (c) => { await c.requireAdmin(); return ok(await billingStatus(c.svc, c.tenant)); }, { access: "admin", rate: { limit: 60, windowSec: 60, name: "admin-billing" } });
+  // The owner also gets the pay-again link (one-time payment, the reliable way to renew or reopen a lapsed shop) and the optional
+  // set-up-automatic-renewal link. Staff only see the state.
+  r.get("/api/admin/billing", async (c) => {
+    const p = await c.requireAdmin();
+    const view = await billingStatus(c.svc, c.tenant);
+    const owner = p.via === "key" || p.user.role === "admin";
+    return ok(owner && view.enabled ? { ...view, ...(await renewLinks(c.svc, c.tenant)) } : view);
+  }, { access: "admin", rate: { limit: 60, windowSec: 60, name: "admin-billing" } });
+  // LEGACY: starts a recurring mandate (Razorpay Subscription), which UPI users often fail to complete. The admin app no longer calls it:
+  // it sends owners to the one-time pay-again link from GET /api/admin/billing instead. Kept so an already-open old admin tab keeps working.
   r.post("/api/admin/billing/subscribe", async (c) => {
     await requireOwner(c);
     const p = await c.requireAdmin();

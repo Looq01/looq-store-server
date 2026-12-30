@@ -357,13 +357,37 @@ export async function runBillingSweep(svc: Services): Promise<{ sent: number }> 
   return { sent };
 }
 
-/** Cheap hook for request handlers while no cron trigger is configured: runs the sweep in the background at most every 30 minutes. */
-export async function maybeSweep(svc: Services): Promise<void> {
-  if (!billingEnabled(svc)) return;
+/**
+ * Runs the sweep at most once per `everySec`, whoever asks: a request handler (traffic-driven safety net, in the background) or the
+ * cron trigger (awaited). The claim is a compare-and-swap on one billing_meta row, so two isolates, or a request and the cron at the
+ * same moment, never both sweep. Even if they did, `once()` above makes every e-mail go out once per paid period.
+ */
+export async function maybeSweep(svc: Services, opts: { everySec?: number; wait?: boolean } = {}): Promise<{ sent: number } | null> {
+  if (!billingEnabled(svc)) return null;
   try {
     const ts = now();
     await svc.db.run("INSERT OR IGNORE INTO billing_meta (key, value) VALUES ('sweep:last', '0')");
-    const won = (await svc.db.run("UPDATE billing_meta SET value = ? WHERE key = 'sweep:last' AND CAST(value AS INTEGER) < ?", String(ts), ts - SWEEP_EVERY_SEC)).changes === 1;
-    if (won) svc.waitUntil(runBillingSweep(svc).catch((e) => console.error("[billing] sweep:", e instanceof Error ? e.message : "error")));
-  } catch { /* never let housekeeping break a request */ }
+    const won = (await svc.db.run("UPDATE billing_meta SET value = ? WHERE key = 'sweep:last' AND CAST(value AS INTEGER) < ?", String(ts), ts - (opts.everySec ?? SWEEP_EVERY_SEC))).changes === 1;
+    if (!won) return null;
+    const run = runBillingSweep(svc);
+    if (opts.wait) return await run.catch((e) => { console.error("[billing] sweep:", e instanceof Error ? e.message : "error"); return null; });
+    svc.waitUntil(run.catch((e) => console.error("[billing] sweep:", e instanceof Error ? e.message : "error")));
+    return null;
+  } catch { return null; /* never let housekeeping break a request */ }
+}
+
+/**
+ * The links the owner's own admin offers, built from the shop's billing row (null = not offered):
+ *   payUrl       one-time pay-again (a Razorpay Order: card, UPI and QR all work), the reliable way to renew or reopen a lapsed shop;
+ *   autoRenewUrl OPTIONAL set-up of automatic renewal (a mandate), only while no live mandate exists. Never required to pay.
+ * A shop on a live automatic renewal is charged by Razorpay itself, so it gets neither.
+ */
+export async function renewLinks(svc: Services, t: Tenant): Promise<{ payUrl: string | null; autoRenewUrl: string | null }> {
+  if (!billingEnabled(svc) || exempt(svc, t)) return { payUrl: null, autoRenewUrl: null };
+  const row = await getRow(svc, t.id);
+  const live = !!row?.rzp_subscription_id && LIVE_MANDATE.includes(row.status);
+  return {
+    payUrl: live && row!.renewal_mode === "auto" ? null : await renewUrl(svc, t.id, "pay"),
+    autoRenewUrl: live ? null : await renewUrl(svc, t.id, "auto"),
+  };
 }

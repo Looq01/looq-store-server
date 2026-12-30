@@ -17,7 +17,7 @@ const { NodeSqlite } = await dist("storage/sqlite.js");
 const { MemoryKv } = await dist("storage/kv.js");
 const { createTenant, tenantBySlug } = await dist("tenancy/tenants.js");
 const { assertShopOpen, syncSubscription } = await dist("billing/index.js");
-const { renewToken, runBillingSweep } = await dist("billing/orders.js");
+const { renewToken, runBillingSweep, maybeSweep } = await dist("billing/orders.js");
 const { devOutbox, clearDevOutbox } = await dist("mail/index.js");
 
 const db = new NodeSqlite(":memory:");
@@ -492,6 +492,63 @@ await t("migration keeps existing subscription shops on auto-renew (the live car
   const r = await db.first("SELECT renewal_mode, paid_until FROM billing_subscriptions WHERE tenant_id = ?", (await tenantBySlug(svc, "shop3")).id);
   assert.equal(r.renewal_mode, "auto"); assert.equal(r.paid_until, null);
   assert.equal((await status("shop3")).state, "active");
+});
+
+await t("lapsed shop: the admin offers the one-time pay-again link (never a mandate); auto-renew is a separate optional link", async () => {
+  await setPaidUntil(now() - 5 * 86400); // paid month ended 5 days ago, grace over: the shop is paused
+  assert.equal(await paused("payfirst"), true);
+  const subsBefore = rz.creates.length;
+  const b = await status("payfirst");
+  assert.equal(b.canSell, false); assert.equal(b.renewalMode, "manual"); assert.ok(b.paidUntil);
+  assert.match(b.payUrl, /\/api\/platform\/renew\?t=[^&]+&mode=pay$/, "a pay-again link");
+  assert.match(b.autoRenewUrl, /\/api\/platform\/renew\?t=[^&]+&mode=auto$/, "set up auto-renew is its own optional link");
+  assert.notEqual(b.payUrl, b.autoRenewUrl);
+  // following the pay link starts a one-time Order and nothing recurring
+  const token = new URL(b.payUrl).searchParams.get("t");
+  const st = await pub("/api/platform/renew/start", { token, mode: "pay" });
+  assert.equal(st.status, 200, st.text); assert.match(st.json.orderId, /^order_/); assert.equal(st.json.subscriptionId, undefined);
+  assert.equal(rz.creates.length, subsBefore, "no Razorpay Subscription was created");
+  // paying it reopens the shop at once
+  payOrder(st.json.orderId, "pay_LAPSED000001");
+  const v = await pub("/api/platform/renew/verify", { token, razorpay_payment_id: "pay_LAPSED000001", razorpay_order_id: st.json.orderId, razorpay_signature: signOrder(st.json.orderId, "pay_LAPSED000001") });
+  assert.equal(v.json.state, "paid"); assert.equal(await paused("payfirst"), false);
+  assert.equal(rz.creates.length, subsBefore, "still no mandate");
+});
+
+await t("a shop on a live automatic renewal (the card subscriber) is given no payment links: Razorpay charges it", async () => {
+  const cancelsBefore = rz.cancels.length, createsBefore = rz.creates.length;
+  const b = await status("shop3");
+  assert.equal(b.renewalMode, "auto"); assert.equal(b.state, "active");
+  assert.equal(b.payUrl, null); assert.equal(b.autoRenewUrl, null);
+  assert.equal(rz.cancels.length, cancelsBefore); assert.equal(rz.creates.length, createsBefore, "viewing billing never touches the live subscription");
+});
+
+await t("a shop that doesn't need a plan is offered no links", async () => {
+  const free = await call("GET", "/api/admin/billing", { tenant: "demo" });
+  assert.equal(free.json.enabled, false); assert.equal(free.json.payUrl, undefined);
+});
+
+await t("sweep is idempotent across the cron and the traffic-driven path: one e-mail however many run at once", async () => {
+  const email = "owner@payfirst.test";
+  await setPaidUntil(now() + 2 * 86400 + 600); // inside the 3-day reminder window
+  await db.run("UPDATE billing_subscriptions SET renewal_mode = 'manual' WHERE tenant_id = ?", tidOf());
+  clearDevOutbox();
+  const reset = () => db.run("UPDATE billing_meta SET value = '0' WHERE key = 'sweep:last'");
+  await reset();
+  // cron tick + a burst of traffic (each public request tries a background sweep) + a plain direct sweep, all at the same moment
+  const hits = Array.from({ length: 4 }, () => call("GET", "/api/platform/pricing", { admin: false, tenant: undefined }));
+  await Promise.all([maybeSweep(svc, { everySec: 15 * 60, wait: true }), runBillingSweep(svc), runBillingSweep(svc), ...hits]);
+  await flush();
+  assert.equal(mailsTo(email).length, 1, "exactly one reminder reached the owner");
+  // the throttle: right after a sweep the cron does not repeat it, and even a forced run sends nothing new
+  assert.equal(await maybeSweep(svc, { everySec: 15 * 60, wait: true }), null, "a sweep just ran: skipped");
+  await reset();
+  assert.equal((await maybeSweep(svc, { everySec: 15 * 60, wait: true })).sent, 0, "ran again, nothing left to send");
+  assert.equal(mailsTo(email).length, 1);
+  // the e-mail lock is per paid period: next period gets its own
+  await setPaidUntil(now() + 86400 * 1.5);
+  await reset();
+  assert.equal((await maybeSweep(svc, { everySec: 15 * 60, wait: true })).sent, 1, "a new paid period is reminded again");
 });
 
 say(`billing: ${passed} passed`);
