@@ -21,7 +21,7 @@ export function priceLine(p: PublicPricing): string {
   let s = `${money(p, p.price)} a month ${p.taxNote}, billed monthly upfront`;
   if (p.offer && p.compareAt) {
     const until = p.offer.endsAt ? ` until ${new Date(p.offer.endsAt).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" })}` : "";
-    s += `. ${p.offer.label}: regular price ${money(p, p.compareAt)}${until}`;
+    s += `. ${p.offer.label}${until}, down from ${money(p, p.compareAt)}`;
   }
   if (p.chargedNote) s += `. ${p.chargedNote.replace(/\.$/, "")}`;
   return s;
