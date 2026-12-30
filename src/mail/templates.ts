@@ -25,16 +25,20 @@ interface LayoutOpts {
   rows?: MailRow[];          // a small two-column table (order lines, totals)
   after?: string[];          // paragraphs after the button / table
   foot?: string;             // why the reader got this e-mail
+  code?: string;             // a one-time code, shown big and boxed at the very top
+  promo?: { title: string; body: string; points?: string[]; cta?: { label: string; url: string } }; // a light brand strip at the bottom (kept text-only for deliverability)
 }
 
 function layout(o: LayoutOpts): { text: string; html: string } {
   const foot = o.foot ?? "If you didn't expect this email, you can safely ignore it.";
   const text = [
     o.heading, "",
+    ...(o.code ? [`Your code: ${o.code}`, ""] : []),
     ...o.lines.flatMap((l) => [l, ""]),
     ...(o.rows?.length ? [...o.rows.map((r) => `${r.label}: ${r.value}`), ""] : []),
     ...(o.cta ? [`${o.cta.label}:`, o.cta.url, ""] : []),
     ...(o.after ?? []).flatMap((l) => [l, ""]),
+    ...(o.promo ? [`— ${o.promo.title} —`, o.promo.body, ...(o.promo.points ?? []).map((pt) => `• ${pt}`), ...(o.promo.cta ? [`${o.promo.cta.label}: ${o.promo.cta.url}`] : []), ""] : []),
     "--", foot, `${o.store} · sent with looq store (looqstore.com)`,
   ].join("\n");
 
@@ -46,6 +50,26 @@ function layout(o: LayoutOpts): { text: string; html: string } {
   </td></tr>
 </table>
 <p style="margin:0 0 18px;font-family:${FONT};font-size:13px;line-height:20px;color:${MUTED}">Button not working? Copy this link into your browser:<br><a href="${esc(o.cta.url)}" target="_blank" style="color:${INK};word-break:break-all">${esc(o.cta.url)}</a></p>` : "";
+  // a big, boxed one-time code at the very top — the one thing the reader wants, impossible to miss
+  const codeBox = o.code ? `
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:0 0 22px">
+  <tr><td align="center" style="padding:20px 16px;background:#f6f6f7;border:1px solid #e8e8e8;border-radius:12px">
+    <div style="font-family:${FONT};font-size:12px;letter-spacing:1px;text-transform:uppercase;color:${MUTED};margin:0 0 8px">Your verification code</div>
+    <div style="font-family:'SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace;font-size:38px;line-height:44px;font-weight:700;letter-spacing:10px;color:${INK}">${esc(o.code)}</div>
+  </td></tr>
+</table>` : "";
+  // a light brand strip under the card: text only, one same-domain link, no images — keeps it inbox-safe
+  const promo = o.promo ? `
+<tr><td style="padding:16px 4px 0">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background:#ffffff;border:1px solid #eeeeee;border-radius:12px">
+    <tr><td style="padding:18px 20px">
+      <div style="font-family:${FONT};font-size:14px;font-weight:700;color:${INK};margin:0 0 6px">${esc(o.promo.title)}</div>
+      <div style="font-family:${FONT};font-size:14px;line-height:21px;color:${MUTED};margin:0 0 ${o.promo.points?.length ? "10px" : "4px"}">${esc(o.promo.body)}</div>
+      ${(o.promo.points ?? []).map((pt) => `<div style="font-family:${FONT};font-size:13px;line-height:20px;color:${MUTED}">• ${esc(pt)}</div>`).join("")}
+      ${o.promo.cta ? `<div style="margin:12px 0 0"><a href="${esc(o.promo.cta.url)}" target="_blank" style="font-family:${FONT};font-size:14px;font-weight:600;color:${INK};text-decoration:none">${esc(o.promo.cta.label)} &rarr;</a></div>` : ""}
+    </td></tr>
+  </table>
+</td></tr>` : "";
   const table = o.rows?.length ? `
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:8px 0 18px;border-top:1px solid #e8e8e8">
   ${o.rows.map((r) => `<tr>
@@ -64,11 +88,13 @@ function layout(o: LayoutOpts): { text: string; html: string } {
       <tr><td style="padding:0 4px 16px;font-family:${FONT};font-size:18px;font-weight:800;letter-spacing:-0.3px;color:${INK}">${esc(o.store)}</td></tr>
       <tr><td style="background:#ffffff;border:1px solid #e8e8e8;border-radius:16px;padding:32px 28px">
         <h1 style="margin:0 0 18px;font-family:${FONT};font-size:24px;line-height:30px;font-weight:800;color:${INK}">${esc(o.heading)}</h1>
+        ${codeBox}
         ${o.lines.map(p).join("\n        ")}
         ${table}
         ${button}
         ${(o.after ?? []).map(p).join("\n        ")}
       </td></tr>
+      ${promo}
       <tr><td style="padding:18px 4px 0;font-family:${FONT};font-size:12px;line-height:18px;color:${MUTED}">${esc(foot)}<br>${esc(o.store)} · sent with <a href="https://looqstore.com" target="_blank" style="color:${MUTED}">looq store</a></td></tr>
     </table>
   </td></tr>
@@ -187,9 +213,16 @@ export function contactAckMail(store: string, to: string, hours?: string): MailM
 /** One-time code for the looqstore.com onboarding chat (the shop is only created after payment). */
 export function otpMail(to: string, code: string): MailMessage {
   const l = layout({
-    store: "looq store", preheader: `Your looq store code is ${code}. It expires in 10 minutes.`, heading: `Your looq store code: ${code}`,
+    store: "looq store", preheader: `Your looq store code is ${code}. It expires in 10 minutes.`, heading: "Confirm your email",
+    code,
     lines: ["Enter this code in the chat to confirm your email address.", "The code expires in 10 minutes. Never share it with anyone: we will never ask you for it."],
     foot: "You're receiving this because this address was used to start a shop at looqstore.com. If this wasn't you, ignore this email: nothing is created and nothing is charged.",
+    promo: {
+      title: "What is looq store?",
+      body: "Turn a Google Sheet, Excel file or CSV into your own online shop — orders land straight in your WhatsApp. No code, no payment gateway to set up.",
+      points: ["Your shop at yourname.looqstore.com, e.g. mira-studio.looqstore.com", "A built-in AI assistant answers your shoppers", "Open source, and free to self-host"],
+      cta: { label: "See how it works", url: "https://looqstore.com" },
+    },
   });
   return { to, subject: `Your looq store code: ${code}`, tag: "onboard-otp", ...l };
 }
