@@ -76,26 +76,101 @@ export function afterMoves(svc: Services, tenant: Tenant, snap: CatalogSnapshot,
   }
 }
 
-export async function adjustStock(
-  svc: Services, tenant: Tenant, productId: string, variantId: string,
+/** Reads the ledger's net movement for one variant. Only ever used to decide *what* to attempt; the write re-checks it. */
+async function ledgerSum(svc: Services, tenantId: string, key: string): Promise<number> {
+  const r = await svc.db.first<{ s: number | null }>("SELECT COALESCE(SUM(delta), 0) AS s FROM stock_adjustments WHERE tenant_id = ? AND variant_key = ?", tenantId, key);
+  return Number(r?.s ?? 0) || 0;
+}
+
+const MAX_SET_ATTEMPTS = 6;
+
+/**
+ * The owner's manual "adjust by N" / "set to N" (admin screen, AI assistant, Telegram). Same rule as a sale: stock can
+ * never be driven below zero, and the check lives in the database, not in a read made a moment earlier. Takes the
+ * snapshot as a parameter so the whole decision can be exercised without a live catalogue; `adjustStock` is the entry
+ * point everything else calls.
+ *
+ * `delta` form: a guarded INSERT exactly like `takeStock` (a restock, delta >= 0, can never overdraw so it just appends).
+ *
+ * `set` form: "make it exactly N" is inherently read-modify-write, because the delta to write depends on the current
+ * value. A single guarded INSERT can't express it without the writer knowing the delta it wrote (the in-memory index and
+ * the sheet mirror need that number), so it is a compare-and-set on the ledger instead: read the ledger sum S, work out
+ * delta = N - (base + S), then INSERT that delta only `WHERE` the ledger sum is still S. If another writer slipped a row
+ * in between, `changes === 0`, we re-read and recompute against the new truth. A set computes its delta from the live
+ * ledger (not the cached snapshot, which another isolate may have made stale), so the result is exactly N — even if
+ * the ledger was already negative from before this guard existed. Retries are bounded: each one is lost only to a
+ * writer that made progress, so a handful covers any realistic contention and a persistent loser gets a clear,
+ * retryable error rather than an unbounded loop.
+ */
+export async function adjustStockOn(
+  svc: Services, tenant: Tenant, snap: CatalogSnapshot, productId: string, variantId: string,
   o: { delta?: number; set?: number }, reason: string, actor: string,
 ): Promise<{ stock: number | null }> {
-  const snap = await getCatalog(svc, tenant);
   const product = snap.index.get(productId);
   if (!product) throw notFound("product_not_found", "No such product");
   const variant = product.variants.find((v) => v.id === variantId);
   if (!variant) throw notFound("variant_not_found", "No such variant");
   if (variant.stock === null) throw conflict("stock_untracked", "This variant has no stock column value in the source, so its stock isn't tracked. Add a stock number in your sheet to track it.");
-  const current = variant.stock;
-  const delta = o.set !== undefined ? Math.floor(o.set) - current : Math.floor(o.delta ?? 0);
-  if (!Number.isFinite(delta)) throw conflict("bad_stock", "Provide a number");
-  if (current + delta < 0) throw conflict("stock_negative", `Stock can't go below zero (current: ${current})`);
-  if (delta !== 0) {
-    const move: StockMove = { product, variant, delta, reason: reason.slice(0, 120), actor: actor.slice(0, 120) };
-    await insertMoves(svc, tenant.id, [move]);
-    afterMoves(svc, tenant, snap, [move]);
+  const key = variantKey(product, variant);
+  const setTo = o.set !== undefined ? Math.floor(o.set) : undefined;
+  const wantDelta = Math.floor(o.delta ?? 0);
+  if (setTo !== undefined ? !Number.isFinite(setTo) : !Number.isFinite(wantDelta)) throw conflict("bad_stock", "Provide a number");
+  const tooLow = (effective: number) => conflict("stock_negative", `Stock can't go below zero (current: ${Math.max(0, effective)})`);
+  const at = nowIso();
+  const mk = (delta: number): StockMove => ({ product, variant, delta, reason: reason.slice(0, 120), actor: actor.slice(0, 120) });
+  const cols = "INSERT INTO stock_adjustments (tenant_id, variant_key, delta, reason, order_id, created_at, product_id, variant_id, actor)";
+  const sumSql = "COALESCE((SELECT SUM(delta) FROM stock_adjustments WHERE tenant_id = ? AND variant_key = ?), 0)";
+  // The source (sheet) value the ledger is summed on top of. The catalogue overlay recorded it; fall back to deriving it.
+  const baseOf = async () => snap.baseStock?.get(key) ?? variant.stock! - (await ledgerSum(svc, tenant.id, key));
+
+  let move: StockMove | undefined;
+  let result: number;
+
+  if (setTo === undefined) {
+    if (wantDelta === 0) return { stock: variant.stock };
+    const m = mk(wantDelta);
+    if (wantDelta >= 0) {
+      await insertMoves(svc, tenant.id, [m]);
+    } else {
+      const base = await baseOf();
+      const r = await svc.db.run(
+        `${cols} SELECT ?,?,?,?,?,?,?,?,?
+         WHERE ? + ${sumSql} + ? >= 0`,
+        tenant.id, key, m.delta, m.reason, null, at, product.id, variant.id, m.actor,
+        base, tenant.id, key, m.delta);
+      if (r.changes === 0) throw tooLow(base + (await ledgerSum(svc, tenant.id, key)));
+    }
+    move = m;
+    result = 0; // read back from the index below
+  } else {
+    if (setTo < 0) throw tooLow(variant.stock);
+    result = setTo;
+    for (let attempt = 1; ; attempt++) {
+      const sum = await ledgerSum(svc, tenant.id, key);
+      const base = snap.baseStock?.get(key) ?? variant.stock - sum;
+      const delta = setTo - (base + sum);
+      if (delta === 0) break; // already exactly N
+      const m = mk(delta);
+      const r = await svc.db.run(
+        `${cols} SELECT ?,?,?,?,?,?,?,?,?
+         WHERE ${sumSql} = ?`,
+        tenant.id, key, m.delta, m.reason, null, at, product.id, variant.id, m.actor,
+        tenant.id, key, sum);
+      if (r.changes > 0) { move = m; break; }
+      if (attempt >= MAX_SET_ATTEMPTS) throw conflict("stock_busy", "Stock for this item is being changed by someone else right now. Please try again.");
+    }
   }
+
+  if (move) afterMoves(svc, tenant, snap, [move]);
+  if (setTo !== undefined) return { stock: result };
   return { stock: snap.index.get(product.id)?.variants.find((v) => v.id === variantId)?.stock ?? null };
+}
+
+export async function adjustStock(
+  svc: Services, tenant: Tenant, productId: string, variantId: string,
+  o: { delta?: number; set?: number }, reason: string, actor: string,
+): Promise<{ stock: number | null }> {
+  return adjustStockOn(svc, tenant, await getCatalog(svc, tenant), productId, variantId, o, reason, actor);
 }
 
 export async function lowStock(svc: Services, tenant: Tenant, threshold: number): Promise<{ productId: string; title: string; variantId: string; stock: number }[]> {
