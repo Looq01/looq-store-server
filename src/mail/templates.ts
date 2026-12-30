@@ -6,7 +6,7 @@ import type { MailMessage } from "./index.js";
  *  - a "bulletproof" button (the link fills a coloured table cell, so it is clickable in Outlook too) and the raw link under it
  *  - hidden preheader text (the grey line inboxes show next to the subject)
  *  - always a plain-text part with the same content (missing text parts are a spam signal)
- *  - no images, no tracking pixels, no URL shorteners; every link points at the shop's own looqstore.com address
+ *  - at most one small hosted logo, no tracking pixels, no URL shorteners; links point at looqstore.com or github.com/Looq01
  */
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
@@ -26,7 +26,9 @@ interface LayoutOpts {
   after?: string[];          // paragraphs after the button / table
   foot?: string;             // why the reader got this e-mail
   code?: string;             // a one-time code, shown big and boxed at the very top
-  promo?: { title: string; body: string; points?: string[]; cta?: { label: string; url: string } }; // a light brand strip at the bottom (kept text-only for deliverability)
+  logoUrl?: string;          // a hosted logo image shown in the header (platform emails); falls back to the store name text
+  // a light brand strip at the bottom (kept text-only for deliverability). A point may be a real https link so bare domains aren't auto-linked as http.
+  promo?: { title: string; body: string; points?: (string | { text: string; href: string })[]; cta?: { label: string; url: string } };
 }
 
 function layout(o: LayoutOpts): { text: string; html: string } {
@@ -38,7 +40,7 @@ function layout(o: LayoutOpts): { text: string; html: string } {
     ...(o.rows?.length ? [...o.rows.map((r) => `${r.label}: ${r.value}`), ""] : []),
     ...(o.cta ? [`${o.cta.label}:`, o.cta.url, ""] : []),
     ...(o.after ?? []).flatMap((l) => [l, ""]),
-    ...(o.promo ? [`— ${o.promo.title} —`, o.promo.body, ...(o.promo.points ?? []).map((pt) => `• ${pt}`), ...(o.promo.cta ? [`${o.promo.cta.label}: ${o.promo.cta.url}`] : []), ""] : []),
+    ...(o.promo ? [`— ${o.promo.title} —`, o.promo.body, ...(o.promo.points ?? []).map((pt) => (typeof pt === "string" ? `• ${pt}` : `• ${pt.text} (${pt.href})`)), ...(o.promo.cta ? [`${o.promo.cta.label}: ${o.promo.cta.url}`] : []), ""] : []),
     "--", foot, `${o.store} · sent with looq store (looqstore.com)`,
   ].join("\n");
 
@@ -65,7 +67,7 @@ function layout(o: LayoutOpts): { text: string; html: string } {
     <tr><td style="padding:18px 20px">
       <div style="font-family:${FONT};font-size:14px;font-weight:700;color:${INK};margin:0 0 6px">${esc(o.promo.title)}</div>
       <div style="font-family:${FONT};font-size:14px;line-height:21px;color:${MUTED};margin:0 0 ${o.promo.points?.length ? "10px" : "4px"}">${esc(o.promo.body)}</div>
-      ${(o.promo.points ?? []).map((pt) => `<div style="font-family:${FONT};font-size:13px;line-height:20px;color:${MUTED}">• ${esc(pt)}</div>`).join("")}
+      ${(o.promo.points ?? []).map((pt) => `<div style="font-family:${FONT};font-size:13px;line-height:20px;color:${MUTED}">• ${typeof pt === "string" ? esc(pt) : `<a href="${esc(pt.href)}" target="_blank" style="color:${INK};text-decoration:none">${esc(pt.text)}</a>`}</div>`).join("")}
       ${o.promo.cta ? `<div style="margin:12px 0 0"><a href="${esc(o.promo.cta.url)}" target="_blank" style="font-family:${FONT};font-size:14px;font-weight:600;color:${INK};text-decoration:none">${esc(o.promo.cta.label)} &rarr;</a></div>` : ""}
     </td></tr>
   </table>
@@ -85,7 +87,9 @@ function layout(o: LayoutOpts): { text: string; html: string } {
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background:#f4f4f5">
   <tr><td align="center" style="padding:32px 16px">
     <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:560px">
-      <tr><td style="padding:0 4px 16px;font-family:${FONT};font-size:18px;font-weight:800;letter-spacing:-0.3px;color:${INK}">${esc(o.store)}</td></tr>
+      <tr><td style="padding:0 4px 16px">${o.logoUrl
+        ? `<img src="${esc(o.logoUrl)}" alt="${esc(o.store)}" width="193" height="63" style="display:block;border:0;outline:none;height:auto;max-width:193px">`
+        : `<span style="font-family:${FONT};font-size:18px;font-weight:800;letter-spacing:-0.3px;color:${INK}">${esc(o.store)}</span>`}</td></tr>
       <tr><td style="background:#ffffff;border:1px solid #e8e8e8;border-radius:16px;padding:32px 28px">
         <h1 style="margin:0 0 18px;font-family:${FONT};font-size:24px;line-height:30px;font-weight:800;color:${INK}">${esc(o.heading)}</h1>
         ${codeBox}
@@ -214,13 +218,17 @@ export function contactAckMail(store: string, to: string, hours?: string): MailM
 export function otpMail(to: string, code: string): MailMessage {
   const l = layout({
     store: "looq store", preheader: `Your looq store code is ${code}. It expires in 10 minutes.`, heading: "Confirm your email",
-    code,
+    code, logoUrl: "https://looqstore.com/email-logo.png",
     lines: ["Enter this code in the chat to confirm your email address.", "The code expires in 10 minutes. Never share it with anyone: we will never ask you for it."],
     foot: "You're receiving this because this address was used to start a shop at looqstore.com. If this wasn't you, ignore this email: nothing is created and nothing is charged.",
     promo: {
       title: "What is looq store?",
-      body: "Turn a Google Sheet, Excel file or CSV into your own online shop — orders land straight in your WhatsApp. No code, no payment gateway to set up.",
-      points: ["Your shop at yourname.looqstore.com, e.g. mira-studio.looqstore.com", "A built-in AI assistant answers your shoppers", "Open source, and free to self-host"],
+      body: "Turn a Google Sheet, Excel file or CSV into your own online shop — orders land straight in your WhatsApp. No code, and no payment gateway to set up.",
+      points: [
+        { text: "Your own shop address, like mira-studio.looqstore.com", href: "https://looqstore.com" },
+        "A built-in AI assistant answers your shoppers",
+        { text: "Open source (AGPL-3.0): self-host free, or we host it from ₹199/month", href: "https://github.com/Looq01" },
+      ],
       cta: { label: "See how it works", url: "https://looqstore.com" },
     },
   });
