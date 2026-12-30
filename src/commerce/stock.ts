@@ -27,6 +27,41 @@ export async function insertMoves(svc: Services, tenantId: string, moves: StockM
   }
 }
 
+/**
+ * Takes stock for every move, or takes none of it.
+ *
+ * Reading the stock and then writing the sale are two steps, and two shoppers racing for the last item can both pass
+ * the read before either writes (they may even be served by different isolates, which share no memory). So the check
+ * lives INSIDE the INSERT: SQLite applies one statement at a time, the loser matches no row and inserts nothing, and
+ * `changes === 0` is how we learn we lost. `base` is the source (sheet) value the ledger is summed on top of — the
+ * database holds only deltas, so the caller must supply it. A line that fails after earlier lines were taken gives
+ * those back with reversing rows, because the ledger is append-only and must never be rewritten.
+ */
+export async function takeStock(
+  svc: Services, tenantId: string, moves: StockMove[], base: Map<string, number> | undefined,
+): Promise<{ ok: true } | { ok: false; move: StockMove }> {
+  const at = nowIso();
+  const taken: StockMove[] = [];
+  const giveBack = async () => {
+    if (taken.length) await insertMoves(svc, tenantId, taken.map((t) => ({ ...t, delta: -t.delta, reason: "oversell_rollback" })));
+  };
+  for (const m of moves) {
+    const key = variantKey(m.product, m.variant);
+    const b = base?.get(key);
+    // Only a sale needs guarding. A restock (delta >= 0) and a variant whose base we don't know just append.
+    if (m.delta >= 0 || b == null) { await insertMoves(svc, tenantId, [m]); taken.push(m); continue; }
+    const r = await svc.db.run(
+      `INSERT INTO stock_adjustments (tenant_id, variant_key, delta, reason, order_id, created_at, product_id, variant_id, actor)
+       SELECT ?,?,?,?,?,?,?,?,?
+       WHERE ? + COALESCE((SELECT SUM(delta) FROM stock_adjustments WHERE tenant_id = ? AND variant_key = ?), 0) + ? >= 0`,
+      tenantId, key, m.delta, m.reason, m.orderId ?? null, at, m.product.id, m.variant.id, m.actor,
+      b, tenantId, key, m.delta);
+    if (r.changes === 0) { await giveBack(); return { ok: false, move: m }; }
+    taken.push(m);
+  }
+  return { ok: true };
+}
+
 /** Updates the in-memory index, mirrors to the owner's sheet (best effort), emits stock.low when a threshold is crossed. */
 export function afterMoves(svc: Services, tenant: Tenant, snap: CatalogSnapshot, moves: StockMove[]): void {
   const threshold = lowStockThreshold(tenant);

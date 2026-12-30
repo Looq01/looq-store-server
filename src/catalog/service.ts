@@ -30,6 +30,9 @@ export interface CatalogSnapshot {
   /** Orders can be persisted (platform DB always counts; false only for Medusa tenants and non-live catalogues). */
   canWriteOrders: boolean;
   checkoutDisabledReason?: string;
+  /** Source (sheet) stock per variant_key, BEFORE the ledger overlay. takeStock needs it: the database holds only
+   *  the deltas, so it cannot know the number they are added to. Absent for variants with untracked stock. */
+  baseStock?: Map<string, number>;
   /* extras for the mapping screen */
   mappingState?: MappingStatus["state"];
   mappingIssues?: MappingIssue[];
@@ -189,6 +192,12 @@ export function resetCatalog(tenantId: string): void { entries.delete(tenantId);
 /* =========================== stock overlay =========================== */
 /** variant_key = `${product.handle}:${variant.id}`; stock_adjustments.delta is the SIGNED change applied to stock (a sale is negative). */
 export async function applyStockOverlay(svc: Services, tenant: Tenant, snap: CatalogSnapshot): Promise<void> {
+  // Record the source value first: the overlay below overwrites v.stock in place, and a checkout needs the base
+  // to let the database decide atomically whether stock may be taken (see takeStock in commerce/stock.ts).
+  const base = new Map<string, number>();
+  for (const p of snap.products) for (const v of p.variants) if (v.stock != null) base.set(`${p.handle}:${v.id}`, v.stock);
+  snap.baseStock = base;
+
   const rows = await svc.db.all<{ variant_key: string; s: number }>(
     "SELECT variant_key, SUM(delta) AS s FROM stock_adjustments WHERE tenant_id = ? GROUP BY variant_key", tenant.id);
   if (!rows.length) { snap.index = new CatalogIndex(snap.products); return; }

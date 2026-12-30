@@ -16,7 +16,7 @@ import { cleanText, emailSchema } from "../auth/validate.js";
 import { codFeeFor, priceCart, shippingFor } from "./cart.js";
 import { CardSchema, chargeMock, createRazorpayOrder, razorpayConfigured, type Card } from "./payments.js";
 import { findByIdempotency, logOrderEvent, orderToken, newOrderId } from "./orders.js";
-import { afterMoves, insertMoves, type StockMove } from "./stock.js";
+import { afterMoves, takeStock, type StockMove } from "./stock.js";
 import { normEmail, normPhone, nowIso, plain } from "./util.js";
 
 /* ------------------------------ input ------------------------------ */
@@ -139,8 +139,18 @@ async function doPlace(svc: Services, tenant: Tenant, o: { lines: CartLine[]; in
   }
 
   const moves: StockMove[] = resolved.filter((r) => r.variant.stock !== null).map((r) => ({ product: r.product, variant: r.variant, delta: -r.qty, reason: "sale", orderId: id, actor: o.actor }));
+  // The stock check above read a snapshot; between that read and here, another shopper may have taken the last one.
+  // takeStock re-checks inside the INSERT, so exactly one of two racing orders can win.
   try {
-    if (moves.length) await insertMoves(svc, tenant.id, moves);
+    if (moves.length) {
+      const took = await takeStock(svc, tenant.id, moves, snap.baseStock);
+      if (!took.ok) {
+        const { product, variant } = took.move;
+        throw conflict("out_of_stock", `${product.title} sold out while you were checking out`, {
+          lines: [{ productId: product.id, variantId: variant.id, title: product.title, requested: -took.move.delta, maxQty: 0 }],
+        });
+      }
+    }
   } catch (e) {
     await svc.db.run("DELETE FROM orders WHERE tenant_id = ? AND id = ?", tenant.id, id).catch(() => {});
     throw e;
