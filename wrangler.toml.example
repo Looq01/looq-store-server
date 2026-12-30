@@ -22,6 +22,8 @@ routes = [
   # admin hosts: listed on their own so they win over the admin app's catch-all route
   { pattern = "*-admin.looqstore.com/api/*", zone_name = "looqstore.com" },
   { pattern = "*-admin.looqstore.com/img", zone_name = "looqstore.com" },
+  # the platform owner's dashboard host: "*-admin..." does not match "admin.looqstore.com" (no dash), so list it on its own
+  { pattern = "admin.looqstore.com/api/*", zone_name = "looqstore.com" },
 ]
 
 [build]
