@@ -36,7 +36,7 @@ export function register(r: Router): void {
   /* ---------------- public tenant info ---------------- */
   r.get("/api/tenant/public", async (c) => {
     const t = c.tenant;
-    await maybeSweep(c.svc); // renewal reminders for manual payers; throttled to once per 30 min (no cron trigger needed)
+    await maybeSweep(c.svc); // renewal reminders for manual payers; throttled. Safety net only: the cron trigger drives the sweep
     const cfg = await getAuthConfig(c.svc, t);
     const med = t.config.source.kind === "medusa" ? t.config.source.medusa : undefined;
     // The name the owner set in Branding wins over the name the store was created with.
