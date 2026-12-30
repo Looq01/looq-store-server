@@ -156,7 +156,8 @@ interface Entry {
   snap?: CatalogSnapshot;
   at: number;
   dirty: boolean;
-  loading?: Promise<CatalogSnapshot>;
+  /** The load in progress, tagged with the Services that started it (on Workers: one request). */
+  loading?: { svc: Services; since: number; promise?: Promise<CatalogSnapshot> };
   grid?: string[][];
   sheet?: string;
   revision?: string;
@@ -288,8 +289,9 @@ async function build(svc: Services, tenant: Tenant, e: Entry, force: boolean): P
     else {
       const ev = await evaluateGrid(svc, tenant, grid, r.sheet || e.sheet || "", { autoSave: true });
       parsed = { products: ev.products, report: ev.report, live: ev.live, state: ev.state, issues: ev.issues, sheet: ev.sheet };
-      e.parsed = parsed;
-      e.parsedMapVersion = (await loadSavedMapping(svc, tenant.id))?.version ?? 0;
+      const version = (await loadSavedMapping(svc, tenant.id))?.version ?? 0;
+      // another request may have read a newer grid while we parsed this one: don't cache ours against its revision
+      if (e.grid === grid) { e.parsed = parsed; e.parsedMapVersion = version; }
     }
     const key = `${parsed.state}|${(parsed.issues ?? []).filter((i) => i.code !== "row_issue").map((i) => i.message).join(";")}`;
     if (parsed.state !== "ok" && key !== e.lastIssueKey) {
@@ -310,9 +312,16 @@ export async function getCatalog(svc: Services, tenant: Tenant, opts: { force?: 
   const e = entryFor(tenant);
   const ttl = ttlMs(svc);
   if (!opts.force && e.snap && !e.dirty && Date.now() - e.at < ttl) return e.snap;
-  if (e.loading) return e.loading;
+  // Join a load only if the same Services started it: every request on Node, only this request on Workers. Workers cancels
+  // the I/O of a request whose client goes away, so its promise never settles and `finally` never runs; awaiting it from
+  // another request fails, which used to take the shop's whole catalogue down until the isolate was recycled.
+  const running = e.loading;
+  if (running?.svc === svc) return running.promise!;
+  // Another request is refreshing right now: answer from the last snapshot rather than read the source twice.
+  if (!opts.force && running && e.snap && !e.dirty && Date.now() - running.since < 10_000) return e.snap;
   const force = !!opts.force;
-  const p = (async () => {
+  const loading: NonNullable<Entry["loading"]> = { svc, since: Date.now() };
+  loading.promise = (async () => {
     try {
       const snap = await build(svc, tenant, e, force);
       e.snap = snap; e.at = Date.now(); e.dirty = false; e.failedNotified = false;
@@ -335,11 +344,11 @@ export async function getCatalog(svc: Services, tenant: Tenant, opts: { force?: 
       e.dirty = false;
       return snap;
     } finally {
-      e.loading = undefined;
+      if (e.loading === loading) e.loading = undefined;
     }
   })();
-  e.loading = p;
-  return p;
+  e.loading = loading;
+  return loading.promise;
 }
 
 /** Raw grid of the tabular source (cached with the snapshot); `force` re-reads from the source. */
